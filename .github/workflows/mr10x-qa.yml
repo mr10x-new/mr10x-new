@@ -6,7 +6,8 @@
 #   ADMIN_PASSWORD       (required for admin-auth tests)   your admin panel password
 #   GMAIL_USER           gmail address to send FROM        e.g. x100mr10xmr10x@gmail.com
 #   GMAIL_APP_PASSWORD   16-char Gmail App Password (Google Account → Security → App passwords)
-#   SLOT_TOKEN           (optional) a public slot token for the OTP read check
+#   QA_SELLER_EMAIL      (recommended) a pre-approved test seller's email — enables the full OTP lifecycle
+#   QA_SELLER_PASSWORD   (recommended) that test seller's password
 #   REPORT_TO            (optional) defaults to x100mr10xmr10x@gmail.com
 # Alternative to Gmail: set RESEND_API_KEY instead of GMAIL_* .
 
@@ -33,6 +34,7 @@ jobs:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
-          SLOT_TOKEN: ${{ secrets.SLOT_TOKEN }}
+          QA_SELLER_EMAIL: ${{ secrets.QA_SELLER_EMAIL }}
+          QA_SELLER_PASSWORD: ${{ secrets.QA_SELLER_PASSWORD }}
           REPORT_TO: ${{ secrets.REPORT_TO }}
         run: node scripts/qa-audit.js
