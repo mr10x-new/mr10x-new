@@ -1,0 +1,38 @@
+# .github/workflows/mr10x-qa.yml
+# Full live QA harness for Mr10x — runs 5×/day from GitHub's runners (open
+# internet, so it reaches https://mr10x.co for real: POST, auth, headers, OTP).
+#
+# Setup (Repo → Settings → Secrets and variables → Actions → New secret):
+#   ADMIN_PASSWORD       (required for admin-auth tests)   your admin panel password
+#   GMAIL_USER           gmail address to send FROM        e.g. x100mr10xmr10x@gmail.com
+#   GMAIL_APP_PASSWORD   16-char Gmail App Password (Google Account → Security → App passwords)
+#   SLOT_TOKEN           (optional) a public slot token for the OTP read check
+#   REPORT_TO            (optional) defaults to x100mr10xmr10x@gmail.com
+# Alternative to Gmail: set RESEND_API_KEY instead of GMAIL_* .
+
+name: Mr10x QA
+on:
+  schedule:
+    # 5×/day. Times are UTC → Riyadh (UTC+3): 05:23, 09:23, 13:23, 16:23, 21:23
+    - cron: "23 2,6,10,13,18 * * *"
+  workflow_dispatch: {}   # lets you run it manually from the Actions tab
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4   # gives the script frontend/* for integrity checks
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm init -y && npm install nodemailer@6
+      - name: Run QA harness
+        env:
+          BASE_URL: https://mr10x.co
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          SLOT_TOKEN: ${{ secrets.SLOT_TOKEN }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+        run: node scripts/qa-audit.js
