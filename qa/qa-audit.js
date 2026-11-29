@@ -525,7 +525,24 @@ async function selfHeal() {
     ok ? 're-activated (approved + unlimited sub), login verified' : `could not restore (login ${relogin.status})`);
 }
 
+// A push redeploys the site and this job at the same time. Testing while the site is still
+// swapping versions gives results for the wrong build (and drops the admin session mid-run),
+// so wait until the site reports the same commit this job was built from.
+async function waitForMatchingDeploy() {
+  const mine = (process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7);
+  if (!mine) return;
+  let seen = '';
+  for (let i = 0; i < 30; i++) {
+    const v = await req('GET', '/api/version');
+    seen = (v.json && v.json.commit) || '';
+    if (seen === mine) { if (i) await new Promise(r => setTimeout(r, 5000)); console.log(`Site is on ${mine} — starting.`); return; }
+    await new Promise(r => setTimeout(r, 10000));
+  }
+  add('DEPLOY', 'A — Deploy', 'site runs the same commit as this QA job', 'WARN', `site=${seen || 'unknown'} qa=${mine} after 5 min`);
+}
+
 (async () => {
+  await waitForMatchingDeploy();
   await phase(staticPages);
   await phase(authRejection);
   await phase(adminSuite);
@@ -541,10 +558,14 @@ async function selfHeal() {
   const pass = results.filter(r => r.status === 'PASS').length;
   console.log(`Done: ${pass} pass / ${fail} fail / ${results.length} total`);
   // Publish this run so it can be read remotely (GET /api/qa/status/<key>).
+  if (ADMIN_PASSWORD) {   // fresh admin session: the one from the admin suite may be gone if the site restarted
+    const relog = await req('POST', '/api/admin/login', { body: { password: ADMIN_PASSWORD } });
+    if (relog.json && relog.json.token) adminHdr = { Authorization: `AdminSession ${relog.json.token}` };
+  }
   if (adminHdr) {
     const slim = st => results.filter(r => r.status === st).map(r => ({ id: r.id, group: r.group, name: r.name, detail: String(r.detail || '').slice(0, 200) }));
     const pub = await req('POST', '/api/admin/qa-report', { headers: adminHdr, body: {
-      base: BASE, finished_at: new Date().toISOString(), total: results.length, pass, fail,
+      base: BASE, qa_commit: (process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7), finished_at: new Date().toISOString(), total: results.length, pass, fail,
       warn: results.filter(r => r.status === 'WARN').length, failures: slim('FAIL'), warnings: slim('WARN'),
     } });
     console.log(`Status publish: ${pub.status}`);
