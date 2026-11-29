@@ -767,6 +767,7 @@ app.post('/api/admin/qa-report', adminMiddleware, (req, res) => {
     .run(Math.floor(Date.now() / 1000), body);
   res.json({ ok: true });
 });
+app.get('/api/version', (req, res) => res.json({ commit: (process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7) }));
 app.get('/api/qa/status/:key', (req, res) => {
   const key = (process.env.QA_STATUS_KEY || '').trim();
   if (!key || req.params.key !== key) return res.status(404).json({ error: 'Not found' });
