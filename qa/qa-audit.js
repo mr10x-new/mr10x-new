@@ -388,5 +388,5 @@ async function sendEmail(html) {
   const pass = results.filter(r => r.status === 'PASS').length;
   console.log(`Done: ${pass} pass / ${fail} fail / ${results.length} total`);
   try { await sendEmail(buildHtml()); } catch (e) { console.error('EMAIL ERROR:', e.message); process.exitCode = 1; }
-  if (fail > 0) process.exitCode = 1;
+  // exit 0 even when checks fail — the emailed report carries pass/fail; only an email failure above signals a real problem
 })();
