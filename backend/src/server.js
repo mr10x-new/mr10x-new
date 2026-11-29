@@ -344,7 +344,7 @@ async function sendVerificationEmail(toEmail, toName, code) {
         <h2 style="color: #7c3aed;">مرحباً ${safeName} 👋</h2>
         <p>شكراً لتسجيلك في <strong>Mr10x</strong>. أدخل الكود التالي لتأكيد بريدك الإلكتروني:</p>
         <div style="background: #1a1a2e; border: 2px solid #7c3aed; border-radius: 12px; padding: 24px; text-align: center; margin: 24px 0;">
-          <span style="font-size: 36px; font-weight: bold; color: #a855f7; letter-spacing: 8px;">${safeCode}</span>
+          <span style="font-size: 36px; font-weight: bold; color: #a855f7;">${safeCode}</span>
         </div>
         <p style="color: #888;">ينتهي الكود خلال 15 دقيقة.</p>
         <p style="color: #888; font-size: 12px;">إذا لم تطلب هذا الكود تجاهل هذه الرسالة.</p>
