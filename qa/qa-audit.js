@@ -438,6 +438,27 @@ function buildDigest(hist, persisted) {
   </div>`;
 }
 
+// Google OAuth verification status, written daily into this job's env by the
+// "Mr10x Google verification check" scheduled task. Display only.
+function googleVerifBlock() {
+  const reply = (process.env.GOOGLE_VERIF_REPLY || '').trim().toLowerCase();
+  const at = Date.parse(process.env.GOOGLE_VERIF_CHECKED_AT || '');
+  if (!reply || !at) return '';
+  const esc = t => String(t).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const status = esc((process.env.GOOGLE_VERIF_STATUS || '').slice(0, 200));
+  const ageH = (Date.now() - at) / 36e5;
+  const when = new Date(at).toLocaleString('ar-SA', { timeZone: 'Asia/Riyadh', dateStyle: 'medium', timeStyle: 'short' });
+  const got = reply === 'yes';
+  const head = got ? '📬 وصل رد من قوقل على التوثيق' : '📭 ما وصل إيميل من قوقل للحين';
+  const color = got ? '#22c55e' : '#8a8a99';
+  const stale = ageH > 30 ? `<div style="color:#f59e0b;font-size:12px;margin-top:8px;">تنبيه: آخر فحص قديم (الكمبيوتر كان مقفل وقت الفحص).</div>` : '';
+  return `<div style="background:#111118;border-right:4px solid ${color};border-radius:12px;padding:16px 20px;margin-top:14px;">
+    <div style="color:${color};font-size:16px;font-weight:bold;">${head}</div>
+    ${status ? `<div style="color:#d6d6e0;font-size:13px;margin-top:8px;">حالة التوثيق: ${status}</div>` : ''}
+    <div style="color:#8a8a99;font-size:12px;margin-top:6px;">آخر فحص: ${when}</div>${stale}
+  </div>`;
+}
+
 function buildHtml(digest = '') {
   const now = new Date().toLocaleString('ar-SA', { timeZone: 'Asia/Riyadh', dateStyle: 'full', timeStyle: 'short' });
   const c = s => results.filter(r => r.status === s).length;
@@ -468,7 +489,7 @@ function buildHtml(digest = '') {
     <div style="color:${verdict[1]};font-size:20px;font-weight:bold;">${verdict[0]}</div>
     <div style="color:#8a8a99;font-size:13px;margin-top:10px;">${pass} نجح · ${fail} فشل · ${warn} تحذير · ${skip} تُخطّي</div>
     <div style="color:#55556a;font-size:12px;margin-top:14px;border-top:1px solid #1e1e2a;padding-top:14px;">Mr10x Quality Assurance System | تقرير آلي يومي | mr10x.co</div>
-  </div></div></div>`;
+  </div>${googleVerifBlock()}</div></div>`;
 }
 
 async function sendEmail(html, subjectOverride) {
