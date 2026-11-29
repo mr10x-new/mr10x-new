@@ -558,20 +558,24 @@ async function waitForMatchingDeploy() {
   const pass = results.filter(r => r.status === 'PASS').length;
   console.log(`Done: ${pass} pass / ${fail} fail / ${results.length} total`);
   // Publish this run so it can be read remotely (GET /api/qa/status/<key>).
+  const { hist, persisted } = recordRun();
+  console.log(`History: ${hist.length} runs on record (${persisted ? HIST_FILE : 'NOT persisted'})`);
+  // How many runs in a row (including this one) each check has been failing — lets a reader
+  // tell a persistent problem from a one-off blip. Only meaningful when history is persisted.
+  const streak = id => { let n = 0; for (let i = hist.length - 1; i >= 0 && hist[i].fails.some(f => f.id === id); i--) n++; return n; };
   if (ADMIN_PASSWORD) {   // fresh admin session: the one from the admin suite may be gone if the site restarted
     const relog = await req('POST', '/api/admin/login', { body: { password: ADMIN_PASSWORD } });
     if (relog.json && relog.json.token) adminHdr = { Authorization: `AdminSession ${relog.json.token}` };
   }
   if (adminHdr) {
-    const slim = st => results.filter(r => r.status === st).map(r => ({ id: r.id, group: r.group, name: r.name, detail: String(r.detail || '').slice(0, 200) }));
+    const slim = st => results.filter(r => r.status === st).map(r => ({ id: r.id, group: r.group, name: r.name, detail: String(r.detail || '').slice(0, 200), ...(st === 'FAIL' ? { consecutive_failing_runs: streak(r.id) } : {}) }));
     const pub = await req('POST', '/api/admin/qa-report', { headers: adminHdr, body: {
+      job: process.env.RAILWAY_SERVICE_NAME || '', history_persisted: persisted, runs_on_record: hist.length,
       base: BASE, qa_commit: (process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7), finished_at: new Date().toISOString(), total: results.length, pass, fail,
       warn: results.filter(r => r.status === 'WARN').length, failures: slim('FAIL'), warnings: slim('WARN'),
     } });
     console.log(`Status publish: ${pub.status}`);
   }
-  const { hist, persisted } = recordRun();
-  console.log(`History: ${hist.length} runs on record (${persisted ? HIST_FILE : 'NOT persisted'})`);
   // One email per day: only the last of the 5 daily runs (18:23 UTC) sends it; the others just run (monitor + self-heal).
   const isLastRun = new Date().getUTCHours() === 18;
   if (process.env.QA_NO_EMAIL === '1') {
