@@ -290,6 +290,15 @@ async function codeIntegrity() {
   const rp = read('frontend/reset-password.html');
   add('43', 'L — Code Integrity', "reset-password.html const API = ''",
     rp && rp.includes("const API = '';") ? 'PASS' : 'FAIL', rp ? '' : 'not found');
+  // Regression guards for fixes shipped 2026-11-29
+  const idx = read('frontend/index.html');
+  add('44', 'L — Code Integrity', 'verify-code input sanitizes paste (OTP 6-digit fix)',
+    idx && /replace\(\/\[\^0-9\]\/g/.test(idx) ? 'PASS' : 'FAIL', idx ? '' : 'not found');
+  const srv = read('backend/src/server.js');
+  add('45', 'L — Code Integrity', 'verification email code has no letter-spacing (clean copy)',
+    srv ? (/letter-spacing:\s*8px;">\$\{safeCode\}/.test(srv) ? 'FAIL' : 'PASS') : 'FAIL', srv ? '' : 'not found');
+  add('46', 'L — Code Integrity', 'DB uses RAILWAY_VOLUME_MOUNT_PATH (persistence)',
+    (read('backend/src/db.js') || '').includes('RAILWAY_VOLUME_MOUNT_PATH') ? 'PASS' : 'FAIL', '');
 }
 
 // ── HTML report ─────────────────────────────────────────────────────────────
