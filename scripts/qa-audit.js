@@ -161,6 +161,10 @@ async function signupValidation() {
   add('26c', 'F — Signup Validation', 'forgot-password unknown email → 200 (no leak, no send)', is2xx(r6.status) ? 'PASS' : 'WARN', `status ${r6.status}`);
   const r7 = await req('POST', '/api/reset-password', { body: { token: 'bad', password: 'dummy-not-real' } });
   add('26d', 'F — Signup Validation', 'reset-password bad token → 400', r7.status === 400 ? 'PASS' : 'WARN', `status ${r7.status}`);
+  // regression guard: resend-verify route must exist (empty body → 400, NOT 404)
+  const r8 = await req('POST', '/api/resend-verify', { body: {} });
+  add('26e', 'F — Signup Validation', 'resend-verify route exists (empty → 400 not 404)',
+    r8.status === 400 ? 'PASS' : (r8.status === 404 ? 'FAIL' : 'WARN'), `status ${r8.status}`);
 }
 
 // ── PHASE 5 — FULL OTP LIFECYCLE (self-cleaning, no emails) ──────────────────
