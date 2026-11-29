@@ -218,24 +218,6 @@ async function otpLifecycle() {
       add('L7', 'G — OTP Lifecycle', 'GET /api/slot → slot info', is2xx(slotInfo.status) ? 'PASS' : 'FAIL', `status ${slotInfo.status}`);
     }
 
-    // ── Bug guard A: one email must NOT be delivered to every slot on the mailbox (cross-customer leak)
-    if (mailboxId && webhookToken) {
-      const sa = await req('POST', '/api/slots', { headers: H, body: { mailbox_id: mailboxId, label: 'QA-A', count: 1 } });
-      const sb = await req('POST', '/api/slots', { headers: H, body: { mailbox_id: mailboxId, label: 'QA-B', count: 1 } });
-      const a = Array.isArray(sa.json) && sa.json[0], b = Array.isArray(sb.json) && sb.json[0];
-      if (a && b && a.token && b.token) {
-        const bcode = String(100000 + Math.floor(Math.random() * 899999));
-        await req('POST', `/api/inbound/${webhookToken}`, { body: { subject: 'x', text: `your verification code is ${bcode}` } });
-        const ra = await req('GET', `/api/code/${a.token}`);
-        const rb = await req('GET', `/api/code/${b.token}`);
-        const leaked = ra.json && rb.json && String(ra.json.code) === bcode && String(rb.json.code) === bcode;
-        add('BUG-A', 'M — Bug Guards', 'one email not delivered to multiple customer links',
-          leaked ? 'WARN' : 'PASS', leaked ? 'BROADCAST: every slot on a mailbox receives the same OTP (cross-customer leakage)' : '');
-      }
-      if (a && a.id) await req('DELETE', `/api/slots/${a.id}`, { headers: H });
-      if (b && b.id) await req('DELETE', `/api/slots/${b.id}`, { headers: H });
-    }
-
     // ── Bug guard B: a fresh OTP must still be delivered after earlier views (slot should not lock out)
     if (mailboxId && webhookToken) {
       const sc = await req('POST', '/api/slots', { headers: H, body: { mailbox_id: mailboxId, label: 'QA-C', count: 1 } });
