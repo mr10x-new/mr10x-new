@@ -471,8 +471,8 @@ function buildHtml(digest = '') {
   </div></div></div>`;
 }
 
-async function sendEmail(html) {
-  const subject = `🛡️ تقرير Mr10x الصباحي — ${new Date().toLocaleDateString('ar-SA', { timeZone: 'Asia/Riyadh' })}`;
+async function sendEmail(html, subjectOverride) {
+  const subject = subjectOverride || `🛡️ تقرير Mr10x اليومي — ${new Date().toLocaleDateString('ar-SA', { timeZone: 'Asia/Riyadh' })}`;
   if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
     const nodemailer = (await import('nodemailer')).default;
     const tx = nodemailer.createTransport({ service: 'gmail', auth: { user: process.env.GMAIL_USER, pass: process.env.GMAIL_APP_PASSWORD } });
@@ -541,6 +541,43 @@ async function waitForMatchingDeploy() {
   add('DEPLOY', 'A — Deploy', 'site runs the same commit as this QA job', 'WARN', `site=${seen || 'unknown'} qa=${mine} after 5 min`);
 }
 
+// ── Urgent alert: a customer-facing breakage is reported immediately, not at the end of the day.
+// Critical = the site doesn't load, nobody can log in, or OTP codes don't reach the customer page.
+const CRITICAL = { '1': 'الموقع ما يفتح', '6b': 'لوحة التحكم ما تفتح', '4': 'صفحة العميل ما تفتح', '19': 'دخول الأدمن معطّل',
+  'L1': 'دخول البائعين معطّل', 'L5': 'استخراج الكود معطّل', 'L6': 'الكود ما يوصل لصفحة العميل' };
+async function urgentAlert(streak) {
+  if (process.env.QA_NO_EMAIL === '1') return;                       // production cron job only
+  let hits = results.filter(r => r.status === 'FAIL' && CRITICAL[r.id]);
+  if (!hits.length) return;
+  if (!hits.some(r => streak(r.id) === 1)) { console.log('Critical failure ongoing — already alerted for this incident.'); return; }
+  // Confirm before waking anyone: re-probe after a minute so a momentary blip doesn't trigger an alert.
+  await new Promise(r => setTimeout(r, 60000));
+  const probe = { '1': () => req('GET', '/'), '6b': () => req('GET', '/index.html'), '4': () => req('GET', '/code.html'),
+    '19': () => req('POST', '/api/admin/login', { body: { password: ADMIN_PASSWORD } }),
+    'L1': () => req('POST', '/api/login', { body: { email: QA_SELLER_EMAIL, password: QA_SELLER_PASSWORD } }) };
+  const still = [];
+  for (const h of hits) { if (!probe[h.id]) { still.push(h); continue; } const r = await probe[h.id](); if (!is2xx(r.status)) still.push(h); }
+  if (!still.length) { console.log('Critical failure cleared on re-probe — no alert.'); return; }
+  const lines = still.map(h => `${CRITICAL[h.id]} (${h.detail || h.name})`);
+  console.log('URGENT ALERT:', lines.join(' | '));
+  const html = `<div dir="rtl" style="font-family:Arial,sans-serif;background:#0a0a0f;padding:24px;"><div style="max-width:560px;margin:0 auto;background:#111118;border-right:5px solid #ef4444;border-radius:12px;padding:22px;">
+    <div style="color:#ef4444;font-size:22px;font-weight:bold;margin-bottom:10px;">🚨 مشكلة كبيرة في Mr10x</div>
+    <div style="color:#d6d6e0;font-size:15px;line-height:1.9;">${lines.map(l => '• ' + l).join('<br>')}</div>
+    <div style="color:#8a8a99;font-size:13px;margin-top:14px;">تم التأكد منها مرتين بفاصل دقيقة. افتح Claude وأرسل هذا الإيميل عشان نصلحها.</div></div></div>`;
+  try { await sendEmail(html, '🚨 Mr10x: مشكلة كبيرة — ' + CRITICAL[still[0].id]); } catch (e) { console.error('ALERT EMAIL ERROR:', e.message); }
+  // Optional phone call (only when a Twilio account is configured on this service).
+  const { TWILIO_ACCOUNT_SID: sid, TWILIO_AUTH_TOKEN: tok, TWILIO_FROM: from, ALERT_PHONE: to } = process.env;
+  if (sid && tok && from && to) {
+    try {
+      const twiml = `<Response><Pause length="1"/><Say language="arb" voice="Polly.Zeina">تنبيه من موقع مستر تن اكس. في مشكلة كبيرة: ${CRITICAL[still[0].id]}. افتح كلود عشان نصلحها.</Say><Pause length="1"/><Say language="arb" voice="Polly.Zeina">أكرر. ${CRITICAL[still[0].id]}.</Say></Response>`;
+      const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, { method: 'POST',
+        headers: { Authorization: 'Basic ' + Buffer.from(`${sid}:${tok}`).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ To: to, From: from, Twiml: twiml }) });
+      console.log('Alert call:', r.status);
+    } catch (e) { console.error('ALERT CALL ERROR:', e.message); }
+  }
+}
+
 (async () => {
   await waitForMatchingDeploy();
   await phase(staticPages);
@@ -563,6 +600,7 @@ async function waitForMatchingDeploy() {
   // How many runs in a row (including this one) each check has been failing — lets a reader
   // tell a persistent problem from a one-off blip. Only meaningful when history is persisted.
   const streak = id => { let n = 0; for (let i = hist.length - 1; i >= 0 && hist[i].fails.some(f => f.id === id); i--) n++; return n; };
+  await urgentAlert(streak);
   if (ADMIN_PASSWORD) {   // fresh admin session: the one from the admin suite may be gone if the site restarted
     const relog = await req('POST', '/api/admin/login', { body: { password: ADMIN_PASSWORD } });
     if (relog.json && relog.json.token) adminHdr = { Authorization: `AdminSession ${relog.json.token}` };
