@@ -97,6 +97,12 @@ function migrate(sql) {
   }
 }
 
+db.exec(`CREATE TABLE IF NOT EXISTS gmail_seen (
+  mailbox_id TEXT NOT NULL,
+  msg_id     TEXT NOT NULL,
+  seen_at    INTEGER NOT NULL,
+  PRIMARY KEY (mailbox_id, msg_id)
+)`);
 migrate(`ALTER TABLE slots ADD COLUMN account_email TEXT DEFAULT ''`);
 migrate(`ALTER TABLE slots ADD COLUMN account_password TEXT DEFAULT ''`);
 migrate(`ALTER TABLE sellers ADD COLUMN phone TEXT DEFAULT ''`);
