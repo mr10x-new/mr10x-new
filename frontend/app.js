@@ -295,6 +295,7 @@ async function loadProfile() {
   // ── بانر الفترة المجانية ──
   const trialBanner = document.getElementById('trial-banner');
   const trialDaysEl = document.getElementById('trial-days-num');
+  const trialLinksEl = document.getElementById('trial-links-num');
   const trialLink   = document.getElementById('trial-subscribe-link');
   const trialLabel  = trialDaysEl ? trialDaysEl.closest('.trial-info') : null;
 
@@ -302,12 +303,20 @@ async function loadProfile() {
   if (trialBanner && me.free_trial_days_left !== null && me.free_trial_days_left !== undefined) {
     trialBanner.style.display = 'flex';
     trialLink.href = PAYMENT_URL;
+    const daysLeft = me.free_trial_days_left;
+    const linksLeft = (me.trial_links_left === null || me.trial_links_left === undefined) ? null : me.trial_links_left;
+    // التجربة تنتهي بأول واحد: 7 أيام أو 50 رابط
+    const ended = daysLeft <= 0 || (linksLeft !== null && linksLeft <= 0);
 
-    if (me.free_trial_days_left > 0) {
-      trialDaysEl.textContent = `${me.free_trial_days_left} يوم`;
+    if (!ended) {
+      trialDaysEl.textContent = `${daysLeft} يوم`;
+      if (trialLinksEl) trialLinksEl.textContent = linksLeft === null ? '' : ` · ${linksLeft} رابط`;
+      trialLink.textContent = 'هل تود الاشتراك؟';
       if (trialLabel) trialLabel.classList.remove('expired-trial');
     } else {
       trialDaysEl.textContent = 'انتهت';
+      if (trialLinksEl) trialLinksEl.textContent = '';
+      trialLink.textContent = 'اشترك الآن';
       if (trialLabel) trialLabel.classList.add('expired-trial');
     }
   } else if (trialBanner) {
@@ -571,7 +580,16 @@ async function addSlot() {
     body: JSON.stringify({ mailbox_id, label, count: Number(count), account_email, account_password })
   });
   const data = await r.json();
-  if (!r.ok) { errEl.textContent = data.error; errEl.style.display = 'block'; return; }
+  if (!r.ok) {
+    errEl.textContent = data.message || data.error;
+    errEl.style.display = 'block';
+    // عند انتهاء التجربة المجانية، وجّه لصفحة الاشتراك/الدفع
+    if (data.error === 'trial_limit' || data.error === 'trial_expired') {
+      const sub = document.getElementById('trial-subscribe-link');
+      if (sub) { sub.textContent = 'اشترك الآن'; }
+    }
+    return;
+  }
   closeModal('add-slot-modal');
   switchTab('slots', document.querySelectorAll('.tab')[1]);
   loadSlots();
