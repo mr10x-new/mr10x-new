@@ -436,7 +436,7 @@ app.post('/api/verify-email', (req, res) => {
   const apiToken = randomUUID();
   const sellerPlan = ['plan1', 'plan2', 'plan3'].includes(record.plan_type) ? record.plan_type : 'plan2';
   db.prepare('INSERT INTO sellers (id, name, email, password, salt, phone, status, plan_type, api_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(sellerId, record.name, record.email, storedHash, storedSalt, record.phone, 'pending', sellerPlan, apiToken);
+    .run(sellerId, record.name, record.email, storedHash, storedSalt, record.phone, 'active', sellerPlan, apiToken);
 
   db.prepare('UPDATE email_verifications SET used = 1 WHERE id = ?').run(verifyId);
 
@@ -462,7 +462,7 @@ app.post('/api/verify-email', (req, res) => {
               <tr><td style="padding:36px 32px;">
                 <div style="font-size:22px;font-weight:800;margin-bottom:12px;">مرحباً، ${record.name} 👋</div>
                 <p style="color:#8a8898;line-height:1.7;margin:0 0 24px;">
-                  تم إنشاء حسابك في Mr10x بنجاح. سيتم مراجعة طلبك وتفعيل الاشتراك من قِبل الفريق خلال وقت قصير.
+                  تم إنشاء حسابك في Mr10x وتفعيله مباشرةً. بدأت تجربتك المجانية — 7 أيام أو 50 رابط للعملاء (أيّهما أولاً). سجّل الدخول وابدأ فوراً.
                 </p>
 
                 <!-- Info box -->
@@ -471,7 +471,7 @@ app.post('/api/verify-email', (req, res) => {
                     <div style="color:#8a8898;font-size:12px;font-weight:700;letter-spacing:1px;margin-bottom:12px;">تفاصيل الحساب</div>
                     <div style="margin-bottom:8px;font-size:14px;"><span style="color:#8a8898;">الاسم: </span>${record.name}</div>
                     <div style="margin-bottom:8px;font-size:14px;"><span style="color:#8a8898;">البريد: </span>${record.email}</div>
-                    <div style="font-size:14px;"><span style="color:#8a8898;">الحالة: </span><span style="color:#f59f0b;font-weight:700;">قيد المراجعة</span></div>
+                    <div style="font-size:14px;"><span style="color:#8a8898;">الحالة: </span><span style="color:#22c55e;font-weight:700;">نشط — تجربة مجانية</span></div>
                   </td></tr>
                 </table>
 
@@ -481,12 +481,12 @@ app.post('/api/verify-email', (req, res) => {
                   <tr><td style="padding:0 0 12px;">
                     <div style="display:flex;gap:10px;">
                       <span style="background:rgba(245,159,11,0.12);border:1.5px solid rgba(245,159,11,0.3);color:#f59f0b;border-radius:50%;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;margin-left:10px;">١</span>
-                      <span style="color:#8a8898;font-size:14px;">انتظر تفعيل الحساب — سيتم ذلك خلال دقائق في أوقات الدوام</span>
+                      <span style="color:#8a8898;font-size:14px;">حسابك نشط الآن — ابدأ فوراً، تجربتك المجانية 7 أيام أو 50 رابط</span>
                     </div>
                   </td></tr>
                   <tr><td style="padding:0 0 12px;">
                     <span style="background:rgba(245,159,11,0.12);border:1.5px solid rgba(245,159,11,0.3);color:#f59f0b;border-radius:50%;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;margin-left:10px;">٢</span>
-                    <span style="color:#8a8898;font-size:14px;">ستصلك رسالة إشعار عند التفعيل</span>
+                    <span style="color:#8a8898;font-size:14px;">ولّد روابط OTP لعملائك مباشرةً من لوحة التحكم</span>
                   </td></tr>
                   <tr><td>
                     <span style="background:rgba(245,159,11,0.12);border:1.5px solid rgba(245,159,11,0.3);color:#f59f0b;border-radius:50%;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;margin-left:10px;">٣</span>
@@ -667,13 +667,17 @@ app.get('/api/me', authMiddleware, (req, res) => {
   }
   // احسب أيام الفترة المجانية المتبقية (14 يوماً من تاريخ الإنشاء)
   // يظهر فقط عندما لا يوجد اشتراك مدفوع (subscription_expires_at = null)
-  const TRIAL_DAYS = 14;
+  const TRIAL_DAYS = 7;
+  const TRIAL_LINK_LIMIT = 50;
   let free_trial_days_left = null;
+  let trial_links_left = null, trial_links_used = null;
   if (!seller.subscription_expires_at && seller.created_at) {
     const trialEnd = seller.created_at + (TRIAL_DAYS * 86400);
     free_trial_days_left = Math.max(0, Math.ceil((trialEnd - now) / 86400));
+    trial_links_used = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ?').get(seller.id).n;
+    trial_links_left = Math.max(0, TRIAL_LINK_LIMIT - trial_links_used);
   }
-  res.json({ ...seller, subscription_days_left, free_trial_days_left, plan: seller.plan_type });
+  res.json({ ...seller, subscription_days_left, free_trial_days_left, trial_links_left, trial_links_used, trial_link_limit: TRIAL_LINK_LIMIT, plan: seller.plan_type });
 });
 
 // ─── Admin API ────────────────────────────────────────────────────────────────
@@ -951,6 +955,18 @@ app.post('/api/slots', authMiddleware, (req, res) => {
   if (!mailbox_id || !label) return res.status(400).json({ error: 'mailbox_id and label required' });
   const mailbox = db.prepare('SELECT id FROM mailboxes WHERE id = ? AND seller_id = ?').get(mailbox_id, req.seller.id);
   if (!mailbox) return res.status(404).json({ error: 'Mailbox not found' });
+
+  // Free-trial limits: 7 days OR 50 links, whichever comes first — only when no active paid subscription
+  const nowSec = Math.floor(Date.now() / 1000);
+  const onPaidSub = req.seller.subscription_expires_at && req.seller.subscription_expires_at > nowSec;
+  if (!onPaidSub) {
+    const createdAt = req.seller.created_at || nowSec;
+    if (nowSec > createdAt + 7 * 86400)
+      return res.status(403).json({ error: 'trial_expired', message: 'انتهت تجربتك المجانية (7 أيام). اشترك للمتابعة.' });
+    const trialUsed = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ?').get(req.seller.id).n;
+    if (trialUsed >= 50)
+      return res.status(403).json({ error: 'trial_limit', message: 'وصلت حد التجربة المجانية (50 رابط). اشترك للمتابعة.' });
+  }
 
   const seller = db.prepare('SELECT plan_type FROM sellers WHERE id = ?').get(req.seller.id);
   const planType = seller?.plan_type || 'plan2';
