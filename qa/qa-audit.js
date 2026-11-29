@@ -196,15 +196,17 @@ async function otpLifecycle() {
     add('L3b', 'G — OTP Lifecycle', 'GET /api/mailboxes contains new box',
       Array.isArray(mbList.json) && mbList.json.some(m => m.id === mailboxId) ? 'PASS' : 'WARN', `status ${mbList.status}`);
 
-    // ── Bug guard: "Sign in with Google" start URL must carry a well-formed client_id.
-    // Guards the invalid_client / "OAuth client was not found" failure — usual cause is
-    // a stray space/newline pasted into GOOGLE_CLIENT_ID, which Google can't match.
+    // ── Bug guard: "Sign in with Google" must actually work end-to-end. Guards two real
+    // failures: (1) client_id missing/malformed/whitespaced or redirect_uri pointing at the
+    // wrong path, and (2) Google not recognising the client at all — a deleted/wrong OAuth
+    // client that is still perfectly well-formed (Error 401 invalid_client).
     if (mailboxId) {
       const st = await req('GET', `/api/auth/gmail/start?mailbox_id=${encodeURIComponent(mailboxId)}`, { headers: H });
+      const NAME = 'Google sign-in works (client accepted by Google)';
       if (st.status === 503) {
-        add('BUG-OAUTH', 'M — Bug Guards', 'Google sign-in URL has a valid client_id', 'WARN', 'Gmail OAuth not configured (503)');
+        add('BUG-OAUTH', 'M — Bug Guards', NAME, 'WARN', 'Gmail OAuth not configured (503)');
       } else if (!is2xx(st.status) || !(st.json && st.json.url)) {
-        add('BUG-OAUTH', 'M — Bug Guards', 'Google sign-in URL has a valid client_id', 'FAIL', `start status ${st.status}`);
+        add('BUG-OAUTH', 'M — Bug Guards', NAME, 'FAIL', `start status ${st.status}`);
       } else {
         let cid = '', redir = '', why = '';
         try {
@@ -214,11 +216,24 @@ async function otpLifecycle() {
         } catch { why = 'unparseable auth url'; }
         if (!why) {
           if (!cid) why = 'client_id is empty';
-          else if (cid !== cid.trim() || redir !== redir.trim()) why = 'client_id/redirect_uri has whitespace → Google returns invalid_client';
+          else if (cid !== cid.trim() || redir !== redir.trim()) why = 'client_id/redirect_uri has whitespace';
           else if (!cid.endsWith('.apps.googleusercontent.com')) why = 'client_id is not a Google OAuth client (…apps.googleusercontent.com)';
+          else if (!/\/api\/auth\/gmail\/callback$/.test(redir)) why = `redirect_uri must end in /api/auth/gmail/callback (got ${redir})`;
         }
-        add('BUG-OAUTH', 'M — Bug Guards', 'Google sign-in URL has a valid client_id',
-          why ? 'FAIL' : 'PASS', why || `ok (…${cid.slice(-26)})`);
+        // Ask Google directly whether it recognises this client. A deleted/wrong client is
+        // still well-formed, so only a live probe catches it. No sign-in is completed.
+        if (!why) {
+          try {
+            const gr = await fetch(st.json.url, { redirect: 'manual', signal: AbortSignal.timeout(12000) });
+            const loc = gr.headers.get('location') || '';
+            let body = '';
+            if (gr.status === 200) { try { body = (await gr.text()).slice(0, 4000); } catch {} }
+            if (/\/signin\/oauth\/error|authError=|invalid_client|OAuth client was not found/i.test(loc + ' ' + body)) {
+              why = 'Google rejects this client_id: invalid_client (OAuth client missing/deleted in Google Cloud)';
+            }
+          } catch { /* network/timeout — keep the shape-only verdict, never fail the run on a probe error */ }
+        }
+        add('BUG-OAUTH', 'M — Bug Guards', NAME, why ? 'FAIL' : 'PASS', why || `ok (client …${cid.slice(-20)})`);
       }
     }
 
