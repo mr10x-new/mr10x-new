@@ -147,7 +147,7 @@ async function listNewMessages(accessToken, sinceTs) {
   // Gmail search query: messages after a certain epoch second
   // "after:" accepts unix timestamps
   const q = sinceTs ? `after:${sinceTs}` : 'newer_than:5m';
-  const url = `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=20`;
+  const url = `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=50`;
   const r = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -263,6 +263,7 @@ export async function pollGmailMailboxes(db) {
               now,
               now + 10 * 60
             );
+            db.prepare('UPDATE slots SET code_attempts = 0 WHERE id = ?').run(slot.id);
             codesFound++;
           }
         } catch (msgErr) {

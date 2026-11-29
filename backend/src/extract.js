@@ -99,7 +99,13 @@ function isBlacklisted(code) {
 // ── الدالة الرئيسية ────────────────────────────────────────────────────────
 export function extractCode(subject = '', body = '') {
   const subjectClean = subject.trim();
-  const fullText     = `${subjectClean}\n${body}`;
+  // strip HTML tags + script/style blocks so inline CSS numbers aren't mistaken for codes
+  const bodyText = String(body)
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&');
+  const fullText     = `${subjectClean}\n${bodyText}`;
 
   // محاولة 1: G-XXXXXX
   {
