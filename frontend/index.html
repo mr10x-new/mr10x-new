@@ -956,7 +956,8 @@ body {
       <div class="verify-sub">أرسلنا رمز التحقق إلى<br><span id="verify-email-label"></span></div>
       <div id="verify-err" class="error-msg"></div>
       <div class="code-row">
-        <input type="text" id="verify-code" inputmode="numeric" maxlength="6" placeholder="000000"
+        <input type="text" id="verify-code" inputmode="numeric" maxlength="20" placeholder="000000"
+          oninput="this.value=this.value.replace(/[^0-9]/g,'').slice(0,6)"
           onkeyup="if(event.key==='Enter')confirmVerify()">
       </div>
       <div class="verify-actions">
