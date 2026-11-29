@@ -373,11 +373,49 @@ async function sendEmail(html) {
   throw new Error('No email method configured');
 }
 
+// Self-heal: keep the QA test seller healthy (re-approve / re-create if needed) and report fixed→verified.
+async function selfHeal() {
+  if (!QA_SELLER_EMAIL || !QA_SELLER_PASSWORD || !ADMIN_PASSWORD) {
+    add('HEAL', 'N — Self-Heal', 'QA account self-heal', 'SKIP', 'missing QA_SELLER_* or ADMIN_PASSWORD');
+    return;
+  }
+  const login = await req('POST', '/api/login', { body: { email: QA_SELLER_EMAIL, password: QA_SELLER_PASSWORD } });
+  if (is2xx(login.status) && login.json && login.json.token) {
+    add('HEAL', 'N — Self-Heal', 'QA account already healthy', 'PASS', 'login ok');
+    return;
+  }
+  const al = await req('POST', '/api/admin/login', { body: { password: ADMIN_PASSWORD } });
+  const at = al.json && al.json.token;
+  if (!at) { add('HEAL', 'N — Self-Heal', 'QA account heal', 'WARN', `seller login ${login.status}; admin login failed`); return; }
+  const H = { Authorization: `AdminSession ${at}` };
+  const far = '2035-01-01T00:00:00Z';
+  let sellers = await req('GET', '/api/admin/sellers', { headers: H });
+  let found = Array.isArray(sellers.json) && sellers.json.find(s => s.email === QA_SELLER_EMAIL);
+  if (!found) {
+    const reg = await req('POST', '/api/register', { body: { name: 'QA Tester', email: QA_SELLER_EMAIL, password: QA_SELLER_PASSWORD, plan_type: 'plan2' } });
+    const vid = reg.json && reg.json.verifyId;
+    const otp = await req('GET', '/api/admin/debug/otp', { headers: H });
+    const rec = Array.isArray(otp.json) && otp.json.find(o => o.email === QA_SELLER_EMAIL);
+    if (vid && rec) await req('POST', '/api/verify-email', { body: { verifyId: vid, code: rec.code } });
+    sellers = await req('GET', '/api/admin/sellers', { headers: H });
+    found = Array.isArray(sellers.json) && sellers.json.find(s => s.email === QA_SELLER_EMAIL);
+  }
+  if (found) {
+    await req('PATCH', `/api/admin/sellers/${found.id}/approve`, { headers: H });
+    await req('PATCH', `/api/admin/sellers/${found.id}/subscription`, { headers: H, body: { expires_at: far } });
+  }
+  const relogin = await req('POST', '/api/login', { body: { email: QA_SELLER_EMAIL, password: QA_SELLER_PASSWORD } });
+  const ok = is2xx(relogin.status) && relogin.json && relogin.json.token;
+  add('HEAL', 'N — Self-Heal', 'detected broken QA account → fixed → verified', ok ? 'PASS' : 'FAIL',
+    ok ? 're-activated (approved + unlimited sub), login verified' : `could not restore (login ${relogin.status})`);
+}
+
 (async () => {
   await phase(staticPages);
   await phase(authRejection);
   await phase(adminSuite);
   await phase(signupValidation);
+  await phase(selfHeal);
   await phase(otpLifecycle);
   await phase(errorHandling);
   await phase(securityHeaders);
@@ -387,6 +425,11 @@ async function sendEmail(html) {
   const fail = results.filter(r => r.status === 'FAIL').length;
   const pass = results.filter(r => r.status === 'PASS').length;
   console.log(`Done: ${pass} pass / ${fail} fail / ${results.length} total`);
-  try { await sendEmail(buildHtml()); } catch (e) { console.error('EMAIL ERROR:', e.message); process.exitCode = 1; }
-  // exit 0 even when checks fail — the emailed report carries pass/fail; only an email failure above signals a real problem
+  // One email per day: only the last of the 5 daily runs (18:23 UTC) sends it; the others just run (monitor + self-heal).
+  const isLastRun = new Date().getUTCHours() === 18;
+  if (isLastRun || process.env.FORCE_EMAIL === '1') {
+    try { await sendEmail(buildHtml()); } catch (e) { console.error('EMAIL ERROR:', e.message); process.exitCode = 1; }
+  } else {
+    console.log('Email skipped — not the end-of-day run.');
+  }
 })();
