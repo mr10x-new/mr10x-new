@@ -520,6 +520,33 @@ app.post('/api/verify-email', (req, res) => {
   res.json({ pending: true });
 });
 
+// POST /api/resend-verify — resend the verification code for a pending signup
+app.post('/api/resend-verify', async (req, res) => {
+  const { verifyId } = req.body || {};
+  if (!verifyId) return res.status(400).json({ error: 'Missing verifyId' });
+  // rate limit — 5 resends per 15 minutes per IP
+  const ip = req.ip;
+  if (!rateLimit(`resend:${ip}`, 5, 15 * 60_000)) {
+    return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً قبل إعادة المحاولة.' });
+  }
+  const record = db.prepare('SELECT * FROM email_verifications WHERE id = ?').get(verifyId);
+  if (!record) return res.status(404).json({ error: 'انتهت صلاحية الطلب. أعد التسجيل.' });
+  if (record.used) return res.status(400).json({ error: 'تم تأكيد هذا الحساب مسبقاً.' });
+  // refresh expiry to 15 min and resend the same code
+  const newExpiry = Math.floor(Date.now() / 1000) + 900;
+  db.prepare('UPDATE email_verifications SET expires_at = ? WHERE id = ?').run(newExpiry, verifyId);
+  try {
+    const mailTimeout = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Email send timed out after 15s')), 15_000)
+    );
+    await Promise.race([sendVerificationEmail(record.email, record.name, record.code), mailTimeout]);
+  } catch (e) {
+    console.error('[MAIL ERROR] resend:', e.message);
+    return res.status(500).json({ error: 'فشل إرسال البريد. حاول مرة أخرى.' });
+  }
+  res.json({ ok: true });
+});
+
 // POST /api/login (F-03: return api_token; F-05: salt-aware hash check)
 app.post('/api/login', (req, res) => {
   // X-02: rate limit — 10 attempts per 15 minutes per IP to prevent brute-force
