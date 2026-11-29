@@ -755,6 +755,31 @@ app.get('/api/admin/debug/otp', adminMiddleware, (req, res) => {
   res.json(records);
 });
 
+// ─── QA status ─────────────────────────────────────────────────────────────────
+// The QA runner posts its latest result here; a monitor reads it back through a
+// secret, read-only URL (QA_STATUS_KEY). Contains check names/results only — no user data.
+db.exec(`CREATE TABLE IF NOT EXISTS qa_report (id INTEGER PRIMARY KEY CHECK (id = 1), ts INTEGER NOT NULL, json TEXT NOT NULL)`);
+app.post('/api/admin/qa-report', adminMiddleware, (req, res) => {
+  const body = JSON.stringify(req.body || {});
+  if (body.length > 60_000) return res.status(413).json({ error: 'report too large' });
+  db.prepare(`INSERT INTO qa_report (id, ts, json) VALUES (1, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, json = excluded.json`)
+    .run(Math.floor(Date.now() / 1000), body);
+  res.json({ ok: true });
+});
+app.get('/api/qa/status/:key', (req, res) => {
+  const key = (process.env.QA_STATUS_KEY || '').trim();
+  if (!key || req.params.key !== key) return res.status(404).json({ error: 'Not found' });
+  const row = db.prepare('SELECT ts, json FROM qa_report WHERE id = 1').get();
+  res.json({
+    deployed_commit: (process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7),
+    server_time: new Date().toISOString(),
+    report_time: row ? new Date(row.ts * 1000).toISOString() : null,
+    report_age_minutes: row ? Math.round((Date.now() / 1000 - row.ts) / 60) : null,
+    report: row ? JSON.parse(row.json) : null,
+  });
+});
+
 app.get('/api/admin/stats', adminMiddleware, (req, res) => {
   const totalSellers     = db.prepare("SELECT COUNT(*) as n FROM sellers").get().n;
   const activeSellers    = db.prepare("SELECT COUNT(*) as n FROM sellers WHERE status = 'active'").get().n;

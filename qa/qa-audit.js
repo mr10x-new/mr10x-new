@@ -530,11 +530,22 @@ async function selfHeal() {
   const fail = results.filter(r => r.status === 'FAIL').length;
   const pass = results.filter(r => r.status === 'PASS').length;
   console.log(`Done: ${pass} pass / ${fail} fail / ${results.length} total`);
+  // Publish this run so it can be read remotely (GET /api/qa/status/<key>).
+  if (adminHdr) {
+    const slim = st => results.filter(r => r.status === st).map(r => ({ id: r.id, group: r.group, name: r.name, detail: String(r.detail || '').slice(0, 200) }));
+    const pub = await req('POST', '/api/admin/qa-report', { headers: adminHdr, body: {
+      base: BASE, finished_at: new Date().toISOString(), total: results.length, pass, fail,
+      warn: results.filter(r => r.status === 'WARN').length, failures: slim('FAIL'), warnings: slim('WARN'),
+    } });
+    console.log(`Status publish: ${pub.status}`);
+  }
   const { hist, persisted } = recordRun();
   console.log(`History: ${hist.length} runs on record (${persisted ? HIST_FILE : 'NOT persisted'})`);
   // One email per day: only the last of the 5 daily runs (18:23 UTC) sends it; the others just run (monitor + self-heal).
   const isLastRun = new Date().getUTCHours() === 18;
-  if (isLastRun || process.env.FORCE_EMAIL === '1') {
+  if (process.env.QA_NO_EMAIL === '1') {
+    console.log('Email disabled for this job (QA_NO_EMAIL=1).');
+  } else if (isLastRun || process.env.FORCE_EMAIL === '1') {
     try { await sendEmail(buildHtml(buildDigest(hist, persisted))); } catch (e) { console.error('EMAIL ERROR:', e.message); process.exitCode = 1; }
   } else {
     console.log('Email skipped — not the end-of-day run.');
