@@ -152,7 +152,9 @@ async function listNewMessages(accessToken, sinceTs) {
   // Gmail search query: messages after a certain epoch second
   // "after:" accepts unix timestamps
   const q = sinceTs ? `after:${sinceTs}` : 'newer_than:5m';
-  const url = `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=50`;
+  // includeSpamTrash: verification emails are sometimes filed under Spam by Gmail; without this
+  // flag they are invisible to the API and the code never reaches the customer. Trash is skipped below.
+  const url = `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=50&includeSpamTrash=true`;
   const r = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -240,6 +242,7 @@ export async function pollGmailMailboxes(db) {
       for (const { id: msgId } of msgIds) {
         try {
           const msg = await fetchMessage(accessToken, msgId);
+          if ((msg.labelIds || []).includes('TRASH')) continue; // deleted by the owner — ignore
           const { subject, from, body, internalDate } = parseMessage(msg);
 
           // Skip messages older than last sync (shouldn't happen but safety check)
