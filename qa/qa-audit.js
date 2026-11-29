@@ -196,6 +196,32 @@ async function otpLifecycle() {
     add('L3b', 'G — OTP Lifecycle', 'GET /api/mailboxes contains new box',
       Array.isArray(mbList.json) && mbList.json.some(m => m.id === mailboxId) ? 'PASS' : 'WARN', `status ${mbList.status}`);
 
+    // ── Bug guard: "Sign in with Google" start URL must carry a well-formed client_id.
+    // Guards the invalid_client / "OAuth client was not found" failure — usual cause is
+    // a stray space/newline pasted into GOOGLE_CLIENT_ID, which Google can't match.
+    if (mailboxId) {
+      const st = await req('GET', `/api/auth/gmail/start?mailbox_id=${encodeURIComponent(mailboxId)}`, { headers: H });
+      if (st.status === 503) {
+        add('BUG-OAUTH', 'M — Bug Guards', 'Google sign-in URL has a valid client_id', 'WARN', 'Gmail OAuth not configured (503)');
+      } else if (!is2xx(st.status) || !(st.json && st.json.url)) {
+        add('BUG-OAUTH', 'M — Bug Guards', 'Google sign-in URL has a valid client_id', 'FAIL', `start status ${st.status}`);
+      } else {
+        let cid = '', redir = '', why = '';
+        try {
+          const u = new URL(st.json.url);
+          cid = u.searchParams.get('client_id') || '';
+          redir = u.searchParams.get('redirect_uri') || '';
+        } catch { why = 'unparseable auth url'; }
+        if (!why) {
+          if (!cid) why = 'client_id is empty';
+          else if (cid !== cid.trim() || redir !== redir.trim()) why = 'client_id/redirect_uri has whitespace → Google returns invalid_client';
+          else if (!cid.endsWith('.apps.googleusercontent.com')) why = 'client_id is not a Google OAuth client (…apps.googleusercontent.com)';
+        }
+        add('BUG-OAUTH', 'M — Bug Guards', 'Google sign-in URL has a valid client_id',
+          why ? 'FAIL' : 'PASS', why || `ok (…${cid.slice(-26)})`);
+      }
+    }
+
     if (mailboxId) {
       const slot = await req('POST', '/api/slots', { headers: H, body: { mailbox_id: mailboxId, label: 'QA-SLOT', count: 1 } });
       const first = Array.isArray(slot.json) && slot.json[0];

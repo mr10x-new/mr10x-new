@@ -17,8 +17,13 @@ import { extractCode } from './extract.js';
 import { randomUUID } from 'node:crypto';
 
 // ── Env helpers ───────────────────────────────────────────────────────────────
+// Trim stray whitespace/newlines from OAuth env vars. A trailing space or \n in
+// GOOGLE_CLIENT_ID makes Google reject the authorize request with invalid_client
+// ("OAuth client was not found"), even though the dashboard value looks correct.
+const oauthEnv = (k) => (process.env[k] || '').trim();
+
 export function gmailEnabled() {
-  return !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET && process.env.GOOGLE_REDIRECT_URI);
+  return !!(oauthEnv('GOOGLE_CLIENT_ID') && oauthEnv('GOOGLE_CLIENT_SECRET') && oauthEnv('GOOGLE_REDIRECT_URI'));
 }
 
 const GMAIL_SCOPES = [
@@ -56,8 +61,8 @@ export function parseOAuthState(state) {
 // ── Auth URL ──────────────────────────────────────────────────────────────────
 export function getAuthUrl(state) {
   const params = new URLSearchParams({
-    client_id:     process.env.GOOGLE_CLIENT_ID,
-    redirect_uri:  process.env.GOOGLE_REDIRECT_URI,
+    client_id:     oauthEnv('GOOGLE_CLIENT_ID'),
+    redirect_uri:  oauthEnv('GOOGLE_REDIRECT_URI'),
     response_type: 'code',
     scope:         GMAIL_SCOPES,
     access_type:   'offline',
@@ -74,9 +79,9 @@ export async function exchangeCode(code) {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       code,
-      client_id:     process.env.GOOGLE_CLIENT_ID,
-      client_secret: process.env.GOOGLE_CLIENT_SECRET,
-      redirect_uri:  process.env.GOOGLE_REDIRECT_URI,
+      client_id:     oauthEnv('GOOGLE_CLIENT_ID'),
+      client_secret: oauthEnv('GOOGLE_CLIENT_SECRET'),
+      redirect_uri:  oauthEnv('GOOGLE_REDIRECT_URI'),
       grant_type:    'authorization_code',
     }),
   });
@@ -90,8 +95,8 @@ export async function refreshToken(refreshTok) {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       refresh_token:  refreshTok,
-      client_id:      process.env.GOOGLE_CLIENT_ID,
-      client_secret:  process.env.GOOGLE_CLIENT_SECRET,
+      client_id:      oauthEnv('GOOGLE_CLIENT_ID'),
+      client_secret:  oauthEnv('GOOGLE_CLIENT_SECRET'),
       grant_type:     'refresh_token',
     }),
   });
