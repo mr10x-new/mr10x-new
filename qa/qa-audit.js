@@ -24,6 +24,7 @@
  *   BASE_URL  (default https://mr10x.co)   REPORT_TO (default x100mr10xmr10x@gmail.com)
  */
 
+import fs from 'node:fs';
 const BASE = (process.env.BASE_URL || 'https://mr10x.co').replace(/\/$/, '');
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const QA_SELLER_EMAIL = process.env.QA_SELLER_EMAIL || '';
@@ -381,7 +382,53 @@ async function codeIntegrity() {
 }
 
 // ── HTML report ─────────────────────────────────────────────────────────────
-function buildHtml() {
+// ── Day history: every run is recorded so the single end-of-day email can report
+// what went wrong during the WHOLE day and what got fixed — not just the last run.
+const HIST_FILE = (process.env.RAILWAY_VOLUME_MOUNT_PATH || process.env.QA_STATE_DIR || '/tmp') + '/qa-history.json';
+function loadHistory() { try { const h = JSON.parse(fs.readFileSync(HIST_FILE, 'utf8')); return Array.isArray(h) ? h : []; } catch { return []; } }
+function recordRun() {
+  const hist = loadHistory();
+  hist.push({
+    ts: Date.now(),
+    total: results.length,
+    fails: results.filter(r => r.status === 'FAIL').map(r => ({ id: r.id, name: r.name, detail: r.detail })),
+    healed: results.filter(r => r.id === 'HEAL' && r.name.startsWith('detected')).map(r => ({ ok: r.status === 'PASS', detail: r.detail })),
+  });
+  const keep = hist.filter(h => h.ts > Date.now() - 7 * 86400e3);
+  let persisted = true;
+  try { fs.writeFileSync(HIST_FILE, JSON.stringify(keep)); } catch (e) { persisted = false; console.error('HISTORY WRITE ERROR:', e.message); }
+  return { hist: keep, persisted };
+}
+function buildDigest(hist, persisted) {
+  const hhmm = ts => new Date(ts).toLocaleTimeString('en-GB', { timeZone: 'Asia/Riyadh', hour: '2-digit', minute: '2-digit' });
+  const day = hist.filter(h => h.ts > Date.now() - 24 * 3600e3);
+  const last = day[day.length - 1] || { fails: [] };
+  const nowFailing = new Set(last.fails.map(f => f.id));
+  const seen = new Map();
+  for (const run of day) for (const f of run.fails) {
+    const e = seen.get(f.id) || { id: f.id, name: f.name, detail: f.detail, times: [] };
+    e.times.push(hhmm(run.ts)); e.detail = f.detail; seen.set(f.id, e);
+  }
+  const all = [...seen.values()];
+  const resolved = all.filter(e => !nowFailing.has(e.id));
+  const open = all.filter(e => nowFailing.has(e.id));
+  const heals = day.flatMap(run => run.healed.map(h => ({ ...h, at: hhmm(run.ts) })));
+  const ltr = s => `<span style="direction:ltr;unicode-bidi:embed;">${s}</span>`;
+  const line = (color, icon, e) => `<div style="color:#d6d6e0;font-size:13px;line-height:1.8;margin-bottom:3px;"><span style="color:${color};font-weight:bold;">${icon}</span> <b>#${e.id}</b> ${ltr(e.name)} <span style="color:#8a8a99;">— ظهرت ${ltr(e.times.join(', '))}${e.detail ? ' · ' + ltr(e.detail) : ''}</span></div>`;
+  const healLine = h => `<div style="color:#d6d6e0;font-size:13px;line-height:1.8;margin-bottom:3px;"><span style="color:${h.ok ? '#22c55e' : '#ef4444'};font-weight:bold;">${h.ok ? '🔧' : '✗'}</span> ${ltr(h.at)} — حساب الفحص كان معطّل ${h.ok ? 'وتم إصلاحه والتأكد منه' : 'وما قدر النظام يصلحه'} <span style="color:#8a8a99;">${ltr(h.detail || '')}</span></div>`;
+  const block = (title, color, inner) => inner ? `<div style="color:${color};font-size:15px;font-weight:bold;margin:12px 0 6px;">${title}</div>${inner}` : '';
+  const calm = !all.length && !heals.length;
+  return `<div style="background:#111118;border-right:4px solid #d4af37;border-radius:12px;padding:18px 20px;margin-bottom:14px;">
+    <div style="color:#d4af37;font-size:17px;font-weight:bold;margin-bottom:6px;">📅 ملخص آخر 24 ساعة — ${day.length} تشغيلة</div>
+    ${calm ? '<div style="color:#22c55e;font-size:14px;">ما ظهرت أي مشكلة في أي تشغيلة اليوم.</div>' : ''}
+    ${block('🔧 إصلاحات تلقائية', '#22c55e', heals.map(healLine).join(''))}
+    ${block('✅ مشاكل ظهرت وانحلّت', '#22c55e', resolved.map(e => line('#22c55e', '✓', e)).join(''))}
+    ${block('❌ مشاكل ما زالت موجودة', '#ef4444', open.map(e => line('#ef4444', '✗', e)).join(''))}
+    ${persisted ? '' : '<div style="color:#f59e0b;font-size:12px;margin-top:10px;">تنبيه: سجل اليوم ما انحفظ، فهذا الملخص يغطي التشغيلة الأخيرة فقط.</div>'}
+  </div>`;
+}
+
+function buildHtml(digest = '') {
   const now = new Date().toLocaleString('ar-SA', { timeZone: 'Asia/Riyadh', dateStyle: 'full', timeStyle: 'short' });
   const c = s => results.filter(r => r.status === s).length;
   const pass = c('PASS'), fail = c('FAIL'), warn = c('WARN'), skip = c('SKIP');
@@ -401,6 +448,8 @@ function buildHtml() {
     <div style="color:#c9c9d6;font-size:15px;margin-top:6px;">نظام فحص الجودة الشامل</div>
   </div>
   <div style="margin:18px 0;text-align:center;">${tile(results.length, 'الإجمالي', '#fff')}${tile(pass, 'نجح', '#22c55e')}${tile(fail, 'فشل', '#ef4444')}${tile(warn, 'تحذيرات', '#f59e0b')}${tile(skip, 'تُخطّي', '#8a8a99')}</div>
+  ${digest}
+  <div style="color:#8a8a99;font-size:13px;margin:6px 4px 10px;">تفاصيل آخر تشغيلة:</div>
   ${sec('❌ المشاكل المكتشفة', '#ef4444', results.filter(r => r.status === 'FAIL'))}
   ${sec('⚠️ تحذيرات وملاحظات', '#f59e0b', results.filter(r => r.status === 'WARN'))}
   ${sec('✅ ما اجتاز الفحص', '#22c55e', results.filter(r => r.status === 'PASS'))}
@@ -481,10 +530,12 @@ async function selfHeal() {
   const fail = results.filter(r => r.status === 'FAIL').length;
   const pass = results.filter(r => r.status === 'PASS').length;
   console.log(`Done: ${pass} pass / ${fail} fail / ${results.length} total`);
+  const { hist, persisted } = recordRun();
+  console.log(`History: ${hist.length} runs on record (${persisted ? HIST_FILE : 'NOT persisted'})`);
   // One email per day: only the last of the 5 daily runs (18:23 UTC) sends it; the others just run (monitor + self-heal).
   const isLastRun = new Date().getUTCHours() === 18;
   if (isLastRun || process.env.FORCE_EMAIL === '1') {
-    try { await sendEmail(buildHtml()); } catch (e) { console.error('EMAIL ERROR:', e.message); process.exitCode = 1; }
+    try { await sendEmail(buildHtml(buildDigest(hist, persisted))); } catch (e) { console.error('EMAIL ERROR:', e.message); process.exitCode = 1; }
   } else {
     console.log('Email skipped — not the end-of-day run.');
   }
