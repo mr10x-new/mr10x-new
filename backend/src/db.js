@@ -5,7 +5,10 @@ import { mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = join(__dirname, '../../data');
+// Persist the SQLite file on a Railway volume when one is mounted
+// (RAILWAY_VOLUME_MOUNT_PATH is injected by Railway); otherwise fall back
+// to the in-image ./data dir. This keeps all data across redeploys.
+const DATA_DIR = process.env.RAILWAY_VOLUME_MOUNT_PATH || join(__dirname, '../../data');
 mkdirSync(DATA_DIR, { recursive: true });
 
 const db = new Database(join(DATA_DIR, 'mr10x.db'));
