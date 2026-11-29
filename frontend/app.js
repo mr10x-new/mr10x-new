@@ -311,7 +311,7 @@ async function loadProfile() {
     if (!ended) {
       trialDaysEl.textContent = `${daysLeft} يوم`;
       if (trialLinksEl) trialLinksEl.textContent = linksLeft === null ? '' : ` · ${linksLeft} رابط`;
-      trialLink.textContent = 'هل تود الاشتراك؟';
+      trialLink.textContent = 'اشترك الآن';
       if (trialLabel) trialLabel.classList.remove('expired-trial');
     } else {
       trialDaysEl.textContent = 'انتهت';
