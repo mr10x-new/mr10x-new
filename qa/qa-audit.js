@@ -354,31 +354,41 @@ async function performance() {
 // ── PHASE 9 — code integrity (repo checked out by the Action) ───────────────
 async function codeIntegrity() {
   const fs = await import('node:fs');
-  const read = p => { for (const b of ['', '../', '../../']) { try { return fs.readFileSync(b + p, 'utf8'); } catch {} } return null; };
-  const a = read('frontend/app.js');
+  // Source lookup: local checkout if present; otherwise the deployed site (frontend files)
+  // or the repo at the deployed commit (backend files). null = not reachable → SKIP, never FAIL.
+  const REF = process.env.RAILWAY_GIT_COMMIT_SHA || process.env.RAILWAY_GIT_BRANCH || 'main';
+  const grab = async url => { try { const r = await fetch(url, { signal: AbortSignal.timeout(12000) }); return r.ok ? await r.text() : null; } catch { return null; } };
+  const read = async p => {
+    for (const b of ['', '../', '../../']) { try { return fs.readFileSync(b + p, 'utf8'); } catch {} }
+    if (p.startsWith('frontend/')) { const t = await grab(BASE + '/' + p.slice(9)); if (t) return t; }
+    return grab(`https://raw.githubusercontent.com/mr10x-new/mr10x-new/${REF}/${p}`);
+  };
+  const verdict = (src, ok) => src == null ? 'SKIP' : ok ? 'PASS' : 'FAIL';
+  const a = await read('frontend/app.js');
   add('41', 'L — Code Integrity', "app.js line 2 == let TOKEN = ...",
-    a && (a.split('\n')[1] || '').trim() === "let TOKEN = localStorage.getItem('mr10x_token');" ? 'PASS' : 'FAIL',
+    verdict(a, a && (a.split('\n')[1] || '').trim() === "let TOKEN = localStorage.getItem('mr10x_token');"),
     a ? `line2: ${(a.split('\n')[1] || '').trim()}` : 'not found');
-  const c = read('frontend/code.html');
+  const c = await read('frontend/code.html');
   add('42', 'L — Code Integrity', 'code.html API line exact',
-    c && c.includes("const API = window.MR10X_API || 'https://mr10x-production.up.railway.app';") ? 'PASS' : 'FAIL', c ? '' : 'not found');
-  const rp = read('frontend/reset-password.html');
+    verdict(c, c && c.includes("const API = window.MR10X_API || 'https://mr10x-production.up.railway.app';")), c ? '' : 'not found');
+  const rp = await read('frontend/reset-password.html');
   add('43', 'L — Code Integrity', "reset-password.html const API = ''",
-    rp && rp.includes("const API = '';") ? 'PASS' : 'FAIL', rp ? '' : 'not found');
+    verdict(rp, rp && rp.includes("const API = '';")), rp ? '' : 'not found');
   // Regression guards for fixes shipped 2026-11-29
-  const idx = read('frontend/index.html');
+  const idx = await read('frontend/index.html');
   add('44', 'L — Code Integrity', 'verify-code input sanitizes paste (OTP 6-digit fix)',
-    idx && /replace\(\/\[\^0-9\]\/g/.test(idx) ? 'PASS' : 'FAIL', idx ? '' : 'not found');
-  const srv = read('backend/src/server.js');
+    verdict(idx, idx && /replace\(\/\[\^0-9\]\/g/.test(idx)), idx ? '' : 'not found');
+  const srv = await read('backend/src/server.js');
   add('45', 'L — Code Integrity', 'verification email code has no letter-spacing (clean copy)',
-    srv ? (/letter-spacing:\s*8px;">\$\{safeCode\}/.test(srv) ? 'FAIL' : 'PASS') : 'FAIL', srv ? '' : 'not found');
-  const gm = read('backend/src/gmail.js');
+    verdict(srv, srv && !/letter-spacing:\s*8px;">\$\{safeCode\}/.test(srv)), srv ? '' : 'not found');
+  const gm = await read('backend/src/gmail.js');
   add('47', 'L — Code Integrity', 'Gmail poller reads Spam (includeSpamTrash)',
     gm == null ? 'SKIP' : gm.includes('includeSpamTrash=true') ? 'PASS' : 'FAIL', gm == null ? 'file not readable here' : '');
   add('48', 'L — Code Integrity', 'Gmail poller re-scans overlap + de-dupes (no missed emails)',
     gm == null ? 'SKIP' : (gm.includes('gmail_seen') && gm.includes('OVERLAP')) ? 'PASS' : 'FAIL', gm == null ? 'file not readable here' : '');
+  const dbsrc = await read('backend/src/db.js');
   add('46', 'L — Code Integrity', 'DB uses RAILWAY_VOLUME_MOUNT_PATH (persistence)',
-    (read('backend/src/db.js') || '').includes('RAILWAY_VOLUME_MOUNT_PATH') ? 'PASS' : 'FAIL', '');
+    verdict(dbsrc, dbsrc && dbsrc.includes('RAILWAY_VOLUME_MOUNT_PATH')), dbsrc ? '' : 'not found');
 }
 
 // ── HTML report ─────────────────────────────────────────────────────────────
