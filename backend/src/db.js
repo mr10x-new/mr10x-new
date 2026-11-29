@@ -105,6 +105,7 @@ migrate(`ALTER TABLE slots ADD COLUMN code_attempts INTEGER DEFAULT 0`);
 migrate(`ALTER TABLE sellers ADD COLUMN subscription_expires_at INTEGER DEFAULT NULL`);
 // plan_type: 'plan1' = 1 slot فقط | 'plan2' = غير محدود | 'plan3' = كل الميزات (غير محدود)
 migrate(`ALTER TABLE sellers ADD COLUMN plan_type TEXT DEFAULT 'plan2'`);
+migrate(`ALTER TABLE sellers ADD COLUMN trial_links_created INTEGER DEFAULT 0`);
 migrate(`ALTER TABLE email_verifications ADD COLUMN plan_type TEXT DEFAULT 'plan2'`);
 
 // F-03: separate api_token column so the seller's UUID is not used as auth token

@@ -674,7 +674,7 @@ app.get('/api/me', authMiddleware, (req, res) => {
   if (!seller.subscription_expires_at && seller.created_at) {
     const trialEnd = seller.created_at + (TRIAL_DAYS * 86400);
     free_trial_days_left = Math.max(0, Math.ceil((trialEnd - now) / 86400));
-    trial_links_used = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ?').get(seller.id).n;
+    trial_links_used = (db.prepare('SELECT trial_links_created as n FROM sellers WHERE id = ?').get(seller.id) || {}).n || 0;
     trial_links_left = Math.max(0, TRIAL_LINK_LIMIT - trial_links_used);
   }
   res.json({ ...seller, subscription_days_left, free_trial_days_left, trial_links_left, trial_links_used, trial_link_limit: TRIAL_LINK_LIMIT, plan: seller.plan_type });
@@ -926,6 +926,7 @@ app.post('/api/inbound/:token', (req, res) => {
       receivedTs,
       receivedTs + 10 * 60 // ينتهي بعد 10 دقائق
     );
+    db.prepare('UPDATE slots SET code_attempts = 0 WHERE id = ?').run(slot.id);
 
     console.log(`[Webhook] 🔑 كود جديد ${code} → slot ${slot.id}`);
   }
@@ -963,7 +964,7 @@ app.post('/api/slots', authMiddleware, (req, res) => {
     const createdAt = req.seller.created_at || nowSec;
     if (nowSec > createdAt + 7 * 86400)
       return res.status(403).json({ error: 'trial_expired', message: 'انتهت تجربتك المجانية (7 أيام). اشترك للمتابعة.' });
-    const trialUsed = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ?').get(req.seller.id).n;
+    const trialUsed = req.seller.trial_links_created || 0;
     if (trialUsed >= 50)
       return res.status(403).json({ error: 'trial_limit', message: 'وصلت حد التجربة المجانية (50 رابط). اشترك للمتابعة.' });
   }
@@ -988,6 +989,7 @@ app.post('/api/slots', authMiddleware, (req, res) => {
       .run(id, req.seller.id, mailbox_id, label, token, account_email, encryptedAccountPassword, encryptedAccountPassword ? 1 : 0);
     created.push({ id, token, label, account_email });
   }
+  if (!onPaidSub) db.prepare('UPDATE sellers SET trial_links_created = trial_links_created + ? WHERE id = ?').run(created.length, req.seller.id);
   res.json(created);
 });
 

@@ -50,6 +50,6 @@ export function decryptPassword(stored) {
     const decipher = createDecipheriv('aes-256-cbc', key, iv);
     return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
   } catch {
-    return stored; // decryption failed — return raw (old data safety net)
+    return ''; // decryption failed — do not expose ciphertext
   }
 }
