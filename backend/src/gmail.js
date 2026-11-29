@@ -225,7 +225,12 @@ export async function pollGmailMailboxes(db) {
       if (!accessToken) continue;
 
       // Fetch messages newer than last sync (or last 5 min if never synced)
-      const sinceTs = mailbox.gmail_last_sync_ts || 0;
+      // Re-scan a short overlap window on every poll. Gmail's search index can lag a few
+      // seconds behind delivery; with a hard "after:<last poll>" cursor a message that
+      // arrived just before a poll was skipped forever. gmail_seen prevents re-processing.
+      const OVERLAP = 120;
+      const lastTs  = mailbox.gmail_last_sync_ts || 0;
+      const sinceTs = lastTs ? lastTs - OVERLAP : 0;
       const msgIds = await listNewMessages(accessToken, sinceTs);
 
       if (!msgIds.length) {
@@ -239,8 +244,12 @@ export async function pollGmailMailboxes(db) {
       let codesFound = 0;
       const now = Math.floor(Date.now() / 1000);
 
+      const seenStmt = db.prepare('SELECT 1 FROM gmail_seen WHERE mailbox_id = ? AND msg_id = ?');
+      const markSeen = db.prepare('INSERT OR IGNORE INTO gmail_seen (mailbox_id, msg_id, seen_at) VALUES (?, ?, ?)');
       for (const { id: msgId } of msgIds) {
         try {
+          if (seenStmt.get(mailbox.id, msgId)) continue;   // already handled in an earlier poll
+          markSeen.run(mailbox.id, msgId, now);
           const msg = await fetchMessage(accessToken, msgId);
           if ((msg.labelIds || []).includes('TRASH')) continue; // deleted by the owner — ignore
           const { subject, from, body, internalDate } = parseMessage(msg);
@@ -278,6 +287,8 @@ export async function pollGmailMailboxes(db) {
           console.error(`[Gmail] error fetching message ${msgId}:`, msgErr.message);
         }
       }
+
+      db.prepare('DELETE FROM gmail_seen WHERE seen_at < ?').run(now - 86400);
 
       db.prepare(`
         UPDATE mailboxes

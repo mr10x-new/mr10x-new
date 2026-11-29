@@ -76,7 +76,9 @@ const PATTERNS = [
 function isValidCode(code) {
   if (!code) return false;
   const c = code.replace(/[-\s]/g, '');      // ازل شرطات WhatsApp
-  return /^\d{4,8}$/.test(c) || /^[A-Z0-9]{6,8}$/.test(c);
+  // alphanumeric codes must contain at least one digit — otherwise ordinary words
+  // ("ATTEMPT", "ACCOUNT", "NETFLIX") were being returned as the code
+  return /^\d{4,8}$/.test(c) || (/^[A-Z0-9]{6,8}$/i.test(c) && /\d/.test(c));
 }
 
 // ── تطبيع الكود ───────────────────────────────────────────────────────────

@@ -282,6 +282,16 @@ async function otpLifecycle() {
       }
     }
 
+    // ── Bug guard: an ordinary word must never be returned as the code ("login attempt" → "ATTEMPT")
+    if (webhookToken) {
+      const tr = await req('POST', `/api/inbound/${webhookToken}`, {
+        body: { subject: 'Security alert', text: 'New login attempt from a new device. Use 583921 to continue.' },
+      });
+      const got = tr.json && tr.json.code;
+      add('BUG-EXTRACT', 'M — Bug Guards', 'OTP extraction ignores plain words, returns the digits',
+        String(got) === '583921' ? 'PASS' : 'FAIL', `extracted=${got}`);
+    }
+
     if (slotId) {
       const upd = await req('PATCH', `/api/slots/${slotId}`, { headers: H, body: { label: 'QA-SLOT-2' } });
       add('L8', 'G — OTP Lifecycle', 'PATCH /api/slots/:id', is2xx(upd.status) ? 'PASS' : 'FAIL', `status ${upd.status}`);
@@ -361,6 +371,11 @@ async function codeIntegrity() {
   const srv = read('backend/src/server.js');
   add('45', 'L — Code Integrity', 'verification email code has no letter-spacing (clean copy)',
     srv ? (/letter-spacing:\s*8px;">\$\{safeCode\}/.test(srv) ? 'FAIL' : 'PASS') : 'FAIL', srv ? '' : 'not found');
+  const gm = read('backend/src/gmail.js');
+  add('47', 'L — Code Integrity', 'Gmail poller reads Spam (includeSpamTrash)',
+    gm == null ? 'SKIP' : gm.includes('includeSpamTrash=true') ? 'PASS' : 'FAIL', gm == null ? 'file not readable here' : '');
+  add('48', 'L — Code Integrity', 'Gmail poller re-scans overlap + de-dupes (no missed emails)',
+    gm == null ? 'SKIP' : (gm.includes('gmail_seen') && gm.includes('OVERLAP')) ? 'PASS' : 'FAIL', gm == null ? 'file not readable here' : '');
   add('46', 'L — Code Integrity', 'DB uses RAILWAY_VOLUME_MOUNT_PATH (persistence)',
     (read('backend/src/db.js') || '').includes('RAILWAY_VOLUME_MOUNT_PATH') ? 'PASS' : 'FAIL', '');
 }
