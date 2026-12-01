@@ -79,6 +79,11 @@
       border: 1px solid var(--border);
     }
     .btn-outline:hover { border-color: var(--border-hover); color: var(--accent); }
+    .btn-build {
+      background: var(--accent-dim); color: var(--accent);
+      border: 1px solid rgba(245,159,11,0.35); white-space: nowrap;
+    }
+    .btn-build:hover { background: rgba(245,159,11,0.2); border-color: var(--accent); }
 
     /* ── HERO ── */
     .hero {
@@ -383,12 +388,22 @@
 
     /* ── RESPONSIVE ── */
     @media (max-width: 700px) {
-      nav { padding: 14px 20px; }
+      nav { padding: 12px 14px; }
+      .nav-links { gap: 4px; }
+      .nav-links a[href^="#"] { display: none; }
+      .nav-links .btn { padding: 8px 10px; font-size: 13px; white-space: nowrap; }
       .hero { padding: 110px 20px 60px; }
       .hero-number { font-size: clamp(80px, 22vw, 150px); letter-spacing: -3px; }
       .hero-mockup { max-width: 100%; }
       .hero-btns .btn-lg { flex: 1; min-width: 140px; justify-content: center; }
       .section-wrap { padding: 60px 20px; }
+    }
+
+    @media (max-width: 380px) {
+      nav { padding: 12px 10px; }
+      nav .logo-type { font-size: 20px; }
+      .nav-links { gap: 2px; }
+      .nav-links .btn { padding: 7px 7px; font-size: 12px; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -406,6 +421,7 @@
   <div class="nav-links">
     <a href="#how" class="btn btn-ghost">كيف يعمل</a>
     <a href="#pricing" class="btn btn-ghost">الأسعار</a>
+    <a href="build.html" class="btn btn-build">نبني لك منصتك</a>
     <a href="index.html" class="btn btn-ghost">تسجيل الدخول</a>
     <a href="index.html?register=1" class="btn btn-primary">ابدأ الآن</a>
   </div>
