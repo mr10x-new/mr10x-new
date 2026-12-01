@@ -407,6 +407,16 @@ function openImapModal(mailboxId) {
   imapMailboxId = mailboxId;
   const mb = (mailboxCache || []).find(m => m.id === mailboxId);
   document.getElementById('imap-email').textContent = mb ? mb.email : '';
+  // روابط الخطوات حسب مزوّد البريد
+  const domain = (mb && mb.email ? mb.email.split('@')[1] || '' : '').toLowerCase();
+  const isMs = /^(outlook|hotmail|live|msn)\./.test(domain);
+  const isYahoo = /^(yahoo|ymail)\./.test(domain);
+  const isApple = /^(icloud|me)\.com$/.test(domain);
+  const l2 = document.getElementById('imap-link-2sv'), la = document.getElementById('imap-link-app');
+  if (isYahoo) { l2.href = 'https://login.yahoo.com/account/security'; la.href = 'https://login.yahoo.com/account/security/app-passwords'; }
+  else if (isApple) { l2.href = 'https://account.apple.com/account/manage'; la.href = 'https://account.apple.com/account/manage'; }
+  else { l2.href = 'https://myaccount.google.com/signinoptions/twosv'; la.href = 'https://myaccount.google.com/apppasswords'; }
+  document.getElementById('imap-ms-warn').style.display = isMs ? 'block' : 'none';
   document.getElementById('imap-pass').value = '';
   const err = document.getElementById('imap-err'); err.style.display = 'none'; err.textContent = '';
   const btn = document.getElementById('imap-submit'); btn.disabled = false; btn.textContent = 'ربط الصندوق';
