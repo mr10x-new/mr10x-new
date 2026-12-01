@@ -348,12 +348,19 @@ async function loadMailboxes() {
 
   container.innerHTML = list.map(mb => {
     const isConnected = !!mb.gmail_connected;
+    const isImap = !isConnected && !!mb.imap_connected;
     const badge = isConnected
       ? `<span class="badge badge-green">Gmail متصل</span>`
-      : `<span class="badge badge-muted">غير متصل</span>`;
+      : isImap
+        ? (mb.status === 'error'
+            ? `<span class="badge badge-red" title="${escapeHtml(mb.last_error || '')}">فشل الاتصال</span>`
+            : `<span class="badge badge-green">متصل بكلمة تطبيق</span>`)
+        : `<span class="badge badge-muted">غير متصل</span>`;
     const connectBtn = isConnected
       ? `<button class="btn-sm danger" data-action="disconnect-gmail" data-id="${mb.id}">قطع الاتصال</button>`
-      : `<button class="btn-sm accent" data-action="connect-gmail" data-id="${mb.id}">ربط Gmail</button>`;
+      : isImap
+        ? `${mb.status === 'error' ? `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">إعادة الربط</button>` : ''}<button class="btn-sm danger" data-action="disconnect-imap" data-id="${mb.id}">قطع الاتصال</button>`
+        : `<button class="btn-sm accent" data-action="connect-gmail" data-id="${mb.id}">ربط Gmail</button><button class="btn-sm" data-action="connect-imap" data-id="${mb.id}">ربط بكلمة تطبيق</button>`;
     return `
       <div class="card">
         <div class="card-row">
@@ -392,6 +399,50 @@ async function connectGmail(mailboxId) {
   } catch (err) {
     toast('خطأ في الاتصال بالخادم');
   }
+}
+
+// ── ربط بكلمة مرور التطبيق (IMAP) ──
+let imapMailboxId = null;
+function openImapModal(mailboxId) {
+  imapMailboxId = mailboxId;
+  const mb = (mailboxCache || []).find(m => m.id === mailboxId);
+  document.getElementById('imap-email').textContent = mb ? mb.email : '';
+  document.getElementById('imap-pass').value = '';
+  const err = document.getElementById('imap-err'); err.style.display = 'none'; err.textContent = '';
+  const btn = document.getElementById('imap-submit'); btn.disabled = false; btn.textContent = 'ربط الصندوق';
+  openModal('imap-modal');
+}
+
+async function submitImap() {
+  const pass = document.getElementById('imap-pass').value.trim();
+  const err = document.getElementById('imap-err');
+  const btn = document.getElementById('imap-submit');
+  err.style.display = 'none';
+  if (pass.replace(/\s+/g, '').length < 8) { err.textContent = 'الصق كلمة مرور التطبيق (16 حرف).'; err.style.display = 'block'; return; }
+  btn.disabled = true; btn.textContent = 'جاري اختبار الاتصال…';
+  try {
+    const r = await apiFetch('/api/mailboxes/' + imapMailboxId + '/imap-connect', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pass })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      err.textContent = data.message || 'تعذّر الربط. حاول مرة أخرى.'; err.style.display = 'block';
+      btn.disabled = false; btn.textContent = 'ربط الصندوق';
+      return;
+    }
+    document.getElementById('imap-pass').value = '';
+    closeModal('imap-modal');
+    toast('تم ربط الصندوق ✓');
+    loadMailboxes();
+  } catch (e) {
+    err.textContent = 'خطأ في الاتصال بالخادم'; err.style.display = 'block';
+    btn.disabled = false; btn.textContent = 'ربط الصندوق';
+  }
+}
+
+async function disconnectImap(mailboxId) {
+  const r = await apiFetch('/api/mailboxes/' + mailboxId + '/imap-disconnect', { method: 'POST' });
+  if (r.ok) { toast('تم قطع الاتصال ✓'); loadMailboxes(); } else { toast('تعذّر قطع الاتصال'); }
 }
 
 async function disconnectGmail(mailboxId) {
@@ -486,6 +537,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const { action, id } = btn.dataset;
       if (action === 'connect-gmail')    connectGmail(id);
       if (action === 'disconnect-gmail') disconnectGmail(id);
+      if (action === 'connect-imap')     openImapModal(id);
+      if (action === 'disconnect-imap')  disconnectImap(id);
       if (action === 'delete-mailbox')   deleteMailbox(id);
     });
   }

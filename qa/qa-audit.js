@@ -197,6 +197,27 @@ async function otpLifecycle() {
     add('L3b', 'G — OTP Lifecycle', 'GET /api/mailboxes contains new box',
       Array.isArray(mbList.json) && mbList.json.some(m => m.id === mailboxId) ? 'PASS' : 'WARN', `status ${mbList.status}`);
 
+    // ── App-password (IMAP) connection: safety guards. None of these opens a real IMAP connection.
+    {
+      const G = 'N — App Password';
+      const box = Array.isArray(mbList.json) ? mbList.json.find(m => m.id === mailboxId) : null;
+      add('IMAP-1', G, 'mailbox list never exposes a password; reports imap_connected',
+        box && !('password' in box) && 'imap_connected' in box && !box.imap_connected ? 'PASS' : 'FAIL',
+        box ? `fields: ${Object.keys(box).join(',')}` : 'box not found');
+      const noAuth = await req('POST', `/api/mailboxes/${mailboxId}/imap-connect`, { body: { password: 'dummy-not-real-0000' } });
+      add('IMAP-2', G, 'imap-connect without login → 401', noAuth.status === 401 ? 'PASS' : 'FAIL', `status ${noAuth.status}`);
+      const internal = await req('POST', `/api/mailboxes/${mailboxId}/imap-connect`, { headers: H, body: { password: 'dummy-not-real-0000', host: 'localhost' } });
+      add('IMAP-3', G, 'imap-connect refuses internal host (no server-side request)',
+        internal.status === 400 && internal.json && internal.json.error === 'bad_host' ? 'PASS' : 'FAIL',
+        `status ${internal.status}${internal.json && internal.json.error ? ' (' + internal.json.error + ')' : ''}`);
+      const ipHost = await req('POST', `/api/mailboxes/${mailboxId}/imap-connect`, { headers: H, body: { password: 'dummy-not-real-0000', host: '169.254.169.254' } });
+      add('IMAP-4', G, 'imap-connect refuses IP address host',
+        ipHost.status === 400 && ipHost.json && ipHost.json.error === 'bad_host' ? 'PASS' : 'FAIL', `status ${ipHost.status}`);
+      const shortPw = await req('POST', `/api/mailboxes/${mailboxId}/imap-connect`, { headers: H, body: { password: 'x' } });
+      add('IMAP-5', G, 'imap-connect rejects an empty/short password → 400',
+        shortPw.status === 400 ? 'PASS' : 'FAIL', `status ${shortPw.status}`);
+    }
+
     // ── Bug guard: "Sign in with Google" must actually work end-to-end. Guards two real
     // failures: (1) client_id missing/malformed/whitespaced or redirect_uri pointing at the
     // wrong path, and (2) Google not recognising the client at all — a deleted/wrong OAuth
