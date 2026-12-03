@@ -1,0 +1,392 @@
+#!/usr/bin/env node
+/**
+ * Mr10x — COMPREHENSIVE Live QA Harness
+ * -------------------------------------
+ * Every endpoint & page, exercised SAFELY (non-destructive to real data,
+ * no flooding, no payment side-effects, self-cleaning). Runs from a networked
+ * environment (GitHub Actions / Railway cron) so it reaches https://mr10x.co.
+ *
+ * Contracts verified against backend/src/server.js (not the runbook).
+ *
+ * The full OTP pipeline (inbound -> extract -> deliver) is tested using a
+ * DEDICATED pre-approved test seller you create once. The harness only creates
+ * and then deletes ITS OWN mailbox + slot under that seller — it never touches
+ * real sellers, never sends email, never triggers a real payment.
+ *
+ * Required secrets:
+ *   ADMIN_PASSWORD                  admin panel password
+ * Strongly recommended (enables the full OTP lifecycle, no emails sent):
+ *   QA_SELLER_EMAIL                 email of a pre-approved (status=active) test seller
+ *   QA_SELLER_PASSWORD             its password
+ * Email delivery of the report (pick one):
+ *   GMAIL_USER + GMAIL_APP_PASSWORD   (Gmail SMTP)   — or —   RESEND_API_KEY
+ * Optional:
+ *   BASE_URL  (default https://mr10x.co)   REPORT_TO (default x100mr10xmr10x@gmail.com)
+ */
+
+const BASE = (process.env.BASE_URL || 'https://mr10x.co').replace(/\/$/, '');
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+const QA_SELLER_EMAIL = process.env.QA_SELLER_EMAIL || '';
+const QA_SELLER_PASSWORD = process.env.QA_SELLER_PASSWORD || '';
+const REPORT_TO = process.env.REPORT_TO || 'x100mr10xmr10x@gmail.com';
+
+const results = [];
+const add = (id, group, name, status, detail = '') => results.push({ id, group, name, status, detail });
+const rand = () => Math.random().toString(36).slice(2, 10);
+
+async function req(method, path, { headers = {}, body, timeoutMs = 15000 } = {}) {
+  const url = path.startsWith('http') ? path : BASE + path;
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
+  const start = Date.now();
+  try {
+    const opt = { method, headers: { ...headers }, signal: ctl.signal, redirect: 'manual' };
+    if (body !== undefined) {
+      opt.body = typeof body === 'string' ? body : JSON.stringify(body);
+      if (!opt.headers['Content-Type']) opt.headers['Content-Type'] = 'application/json';
+    }
+    const res = await fetch(url, opt);
+    const text = await res.text();
+    let json = null; try { json = JSON.parse(text); } catch {}
+    return { ok: true, status: res.status, ms: Date.now() - start, text, json, headers: res.headers };
+  } catch (e) {
+    return { ok: false, status: 0, ms: Date.now() - start, error: e.message, text: '', json: null, headers: new Map() };
+  } finally { clearTimeout(t); }
+}
+const is2xx = s => s >= 200 && s < 300;
+const is4xx = s => s >= 400 && s < 500;
+const hget = (r, k) => (r.headers && r.headers.get && r.headers.get(k)) || '';
+
+async function phase(fn) { try { await fn(); } catch (e) { add('ERR', 'Runner', fn.name || 'phase', 'FAIL', e.message); } }
+
+// ── PHASE 1 — static pages & assets ─────────────────────────────────────────
+let homeHtml = '';
+async function staticPages() {
+  const pages = [
+    ['1', '/', 'GET / (landing)'], ['2', '/privacy-policy.html', 'privacy-policy'],
+    ['3', '/terms.html', 'terms'], ['4', '/code.html', 'code'],
+    ['5', '/reset-password.html', 'reset-password'], ['6', '/admin', 'admin'],
+    ['6b', '/index.html', 'index (dashboard shell)'], ['6c', '/dashboard.html', 'dashboard'],
+    ['6d', '/refund-policy.html', 'refund-policy'], ['6e', '/thank-you.html', 'thank-you'],
+  ];
+  for (const [id, p, name] of pages) {
+    const r = await req('GET', p);
+    if (id === '1') homeHtml = r.text || '';
+    add(id, 'A — Pages', 'GET ' + p, is2xx(r.status) ? 'PASS' : 'FAIL', `status ${r.status} (${r.ms}ms)`);
+  }
+  const appjs = await req('GET', '/app.js');
+  const ct = hget(appjs, 'content-type');
+  add('7', 'B — Assets', 'GET /app.js', is2xx(appjs.status) ? (/javascript/i.test(ct) ? 'PASS' : 'WARN') : 'FAIL', `status ${appjs.status}, ct ${ct}`);
+  add('8', 'B — Assets', 'homepage <meta charset>', /<meta[^>]+charset/i.test(homeHtml) ? 'PASS' : 'FAIL', '');
+  add('9', 'B — Assets', 'homepage <meta viewport>', /<meta[^>]+name=["']viewport/i.test(homeHtml) ? 'PASS' : 'FAIL', '');
+  add('10', 'B — Assets', '#trial-banner on public landing', /id=["']trial-banner/i.test(homeHtml) ? 'PASS' : 'WARN', 'lives in index.html/dashboard, not landing');
+  const env = await req('GET', '/.env');
+  add('10b', 'B — Assets', 'GET /.env blocked (not 200)', env.status !== 200 ? 'PASS' : 'FAIL', `status ${env.status}`);
+}
+
+// ── PHASE 2 — auth rejection ─────────────────────────────────────────────────
+async function authRejection() {
+  const checks = [
+    ['11', 'POST /api/login wrong pass', 'POST', '/api/login', { email: `no${rand()}@ex.com`, password: 'wrong' }, s => s === 401],
+    ['12', 'POST /api/login empty', 'POST', '/api/login', {}, is4xx],
+    ['13', 'POST /api/login invalid email', 'POST', '/api/login', { email: 'bad', password: 'x' }, is4xx],
+    ['14', 'GET /api/me no token', 'GET', '/api/me', null, s => s === 401],
+    ['16', 'GET /api/mailboxes no token', 'GET', '/api/mailboxes', null, s => s === 401],
+    ['17', 'GET /api/slots no token', 'GET', '/api/slots', null, s => s === 401],
+    ['18', 'GET /api/admin/sellers no token', 'GET', '/api/admin/sellers', null, s => s === 401],
+    ['18b', 'GET /api/admin/stats no token', 'GET', '/api/admin/stats', null, s => s === 401],
+    ['18c', 'GET /api/auth/gmail/start no token', 'GET', '/api/auth/gmail/start', null, s => s === 401],
+  ];
+  for (const [id, name, m, p, b, pred] of checks) {
+    const r = await req(m, p, b ? { body: b } : {});
+    add(id, 'C — Auth Rejection', name, pred(r.status) ? 'PASS' : (is4xx(r.status) ? 'WARN' : 'FAIL'), `status ${r.status}`);
+  }
+  const bad = await req('GET', '/api/me', { headers: { Authorization: 'Bearer invalid.token' } });
+  add('15', 'C — Auth Rejection', 'GET /api/me invalid token', bad.status === 401 ? 'PASS' : 'FAIL', `status ${bad.status}`);
+}
+
+// ── PHASE 3 — admin auth + endpoints ────────────────────────────────────────
+let adminHdr = null;
+async function adminSuite() {
+  if (!ADMIN_PASSWORD) { add('19', 'D — Admin', 'admin login', 'SKIP', 'ADMIN_PASSWORD not set'); return; }
+  const login = await req('POST', '/api/admin/login', { body: { password: ADMIN_PASSWORD } });
+  const token = login.json && login.json.token;
+  add('19', 'D — Admin', 'POST /api/admin/login correct → token', is2xx(login.status) && token ? 'PASS' : 'FAIL', `status ${login.status}`);
+  const wrong = await req('POST', '/api/admin/login', { body: { password: 'nope' + rand() } });
+  add('20', 'D — Admin', 'POST /api/admin/login wrong → 401', wrong.status === 401 ? 'PASS' : 'FAIL', `status ${wrong.status}`);
+  if (!token) return;
+  adminHdr = { Authorization: `AdminSession ${token}` };
+
+  const sellers = await req('GET', '/api/admin/sellers', { headers: adminHdr });
+  add('21', 'D — Admin', 'GET /api/admin/sellers → array', is2xx(sellers.status) && Array.isArray(sellers.json) ? 'PASS' : 'FAIL', `status ${sellers.status}`);
+  const arr = Array.isArray(sellers.json) ? sellers.json : [];
+  const shapeOk = arr.length === 0 || arr.every(s => 'id' in s && 'email' in s && 'status' in s && 'plan_type' in s);
+  add('23', 'E — Admin Endpoints', 'seller objects have id/email/status/plan_type', shapeOk ? 'PASS' : 'WARN', `${arr.length} sellers`);
+
+  const dbg = await req('GET', '/api/admin/debug/otp', { headers: adminHdr });
+  add('22', 'E — Admin Endpoints', 'GET /api/admin/debug/otp → array', is2xx(dbg.status) && Array.isArray(dbg.json) ? 'PASS' : 'FAIL', `status ${dbg.status}`);
+  const stats = await req('GET', '/api/admin/stats', { headers: adminHdr });
+  const sj = stats.json || {};
+  add('22b', 'E — Admin Endpoints', 'GET /api/admin/stats → counts', is2xx(stats.status) && 'totalSellers' in sj ? 'PASS' : 'FAIL',
+    is2xx(stats.status) ? `sellers=${sj.totalSellers} slots=${sj.totalSlots} codes=${sj.totalCodes}` : `status ${stats.status}`);
+
+  // Safe no-op mutations on a FAKE id (matches no row → affects nothing)
+  const fake = 'qa-fake-' + rand();
+  const appr = await req('PATCH', `/api/admin/sellers/${fake}/approve`, { headers: adminHdr });
+  add('24', 'E — Admin Endpoints', 'PATCH approve (fake id) → ok, no effect', is2xx(appr.status) ? 'PASS' : 'FAIL', `status ${appr.status}`);
+  const plan = await req('PATCH', `/api/admin/sellers/${fake}/plan`, { headers: adminHdr, body: { plan_type: 'plan2' } });
+  add('24b', 'E — Admin Endpoints', 'PATCH plan (fake id) → ok', is2xx(plan.status) ? 'PASS' : 'FAIL', `status ${plan.status}`);
+  const planBad = await req('PATCH', `/api/admin/sellers/${fake}/plan`, { headers: adminHdr, body: { plan_type: 'bogus' } });
+  add('24c', 'E — Admin Endpoints', 'PATCH plan invalid value → 400', planBad.status === 400 ? 'PASS' : 'WARN', `status ${planBad.status}`);
+  const subBad = await req('PATCH', `/api/admin/sellers/${fake}/subscription`, { headers: adminHdr, body: { expires_at: 'not-a-date' } });
+  add('24d', 'E — Admin Endpoints', 'PATCH subscription invalid date → 400', subBad.status === 400 ? 'PASS' : 'WARN', `status ${subBad.status}`);
+  const getById = await req('GET', `/api/admin/sellers/${fake}`, { headers: adminHdr });
+  add('24e', 'E — Admin Endpoints', 'GET /api/admin/sellers/:id (no route) → 404', getById.status === 404 ? 'PASS' : 'WARN', `status ${getById.status}`);
+}
+
+// ── PHASE 4 — register / forgot validation (NO real email sent) ─────────────
+async function signupValidation() {
+  const r1 = await req('POST', '/api/register', { body: { email: 'x@y.com' } });
+  add('25', 'F — Signup Validation', 'register missing fields → 400', r1.status === 400 ? 'PASS' : 'WARN', `status ${r1.status}`);
+  const r2 = await req('POST', '/api/register', { body: { name: 'QA', email: 'bademail', password: 'dummy-not-real' } });
+  add('25b', 'F — Signup Validation', 'register bad email → 400', r2.status === 400 ? 'PASS' : 'WARN', `status ${r2.status}`);
+  const r3 = await req('POST', '/api/register', { body: { name: 'QA', email: 'x@y.com', password: '123' } });
+  add('25c', 'F — Signup Validation', 'register short password → 400', r3.status === 400 ? 'PASS' : 'WARN', `status ${r3.status}`);
+  const r4 = await req('POST', '/api/verify-email', { body: {} });
+  add('26', 'F — Signup Validation', 'verify-email missing fields → 400', r4.status === 400 ? 'PASS' : 'WARN', `status ${r4.status}`);
+  const r5 = await req('POST', '/api/verify-email', { body: { verifyId: 'nope', code: '000000' } });
+  add('26b', 'F — Signup Validation', 'verify-email bad id → 404', r5.status === 404 ? 'PASS' : 'WARN', `status ${r5.status}`);
+  // forgot-password with a NON-existent email → returns {ok:true}, sends NOTHING
+  const r6 = await req('POST', '/api/forgot-password', { body: { email: `nobody-${rand()}@example.com` } });
+  add('26c', 'F — Signup Validation', 'forgot-password unknown email → 200 (no leak, no send)', is2xx(r6.status) ? 'PASS' : 'WARN', `status ${r6.status}`);
+  const r7 = await req('POST', '/api/reset-password', { body: { token: 'bad', password: 'dummy-not-real' } });
+  add('26d', 'F — Signup Validation', 'reset-password bad token → 400', r7.status === 400 ? 'PASS' : 'WARN', `status ${r7.status}`);
+  // regression guard: resend-verify route must exist (empty body → 400, NOT 404)
+  const r8 = await req('POST', '/api/resend-verify', { body: {} });
+  add('26e', 'F — Signup Validation', 'resend-verify route exists (empty → 400 not 404)',
+    r8.status === 400 ? 'PASS' : (r8.status === 404 ? 'FAIL' : 'WARN'), `status ${r8.status}`);
+}
+
+// ── PHASE 5 — FULL OTP LIFECYCLE (self-cleaning, no emails) ──────────────────
+async function otpLifecycle() {
+  if (!QA_SELLER_EMAIL || !QA_SELLER_PASSWORD) {
+    for (const [id, n] of [['L1', 'seller login'], ['L2', '/api/me'], ['L3', 'create mailbox'], ['L4', 'create slot'],
+      ['L5', 'inbound OTP inject'], ['L6', 'code delivery'], ['L7', 'slot read'], ['L8', 'slot update'], ['L9', 'slot reset'], ['L10', 'cleanup']])
+      add(id, 'G — OTP Lifecycle', n, 'SKIP', 'set QA_SELLER_EMAIL + QA_SELLER_PASSWORD (one pre-approved test seller) to enable');
+    return;
+  }
+  let bearer = null, mailboxId = null, webhookToken = null, slotId = null, slotToken = null;
+  try {
+    const login = await req('POST', '/api/login', { body: { email: QA_SELLER_EMAIL, password: QA_SELLER_PASSWORD } });
+    bearer = login.json && login.json.token;
+    add('L1', 'G — OTP Lifecycle', 'seller login → token', is2xx(login.status) && bearer ? 'PASS' : 'FAIL',
+      `status ${login.status}${login.json && login.json.error ? ' (' + login.json.error + ')' : ''}`);
+    if (!bearer) return;
+    const H = { Authorization: `Bearer ${bearer}` };
+
+    const me = await req('GET', '/api/me', { headers: H });
+    const mok = me.json && 'email' in me.json && 'plan' in me.json;
+    add('L2', 'G — OTP Lifecycle', 'GET /api/me fields', is2xx(me.status) && mok ? 'PASS' : 'FAIL', `status ${me.status}`);
+
+    const mb = await req('POST', '/api/mailboxes', { headers: H, body: { email: `qa-${rand()}@mr10x-qa.test`, label: 'QA-AUTO' } });
+    mailboxId = mb.json && mb.json.id; webhookToken = mb.json && mb.json.webhook_token;
+    add('L3', 'G — OTP Lifecycle', 'POST /api/mailboxes → id+webhook_token', is2xx(mb.status) && mailboxId && webhookToken ? 'PASS' : 'FAIL', `status ${mb.status}`);
+
+    const mbList = await req('GET', '/api/mailboxes', { headers: H });
+    add('L3b', 'G — OTP Lifecycle', 'GET /api/mailboxes contains new box',
+      Array.isArray(mbList.json) && mbList.json.some(m => m.id === mailboxId) ? 'PASS' : 'WARN', `status ${mbList.status}`);
+
+    if (mailboxId) {
+      const slot = await req('POST', '/api/slots', { headers: H, body: { mailbox_id: mailboxId, label: 'QA-SLOT', count: 1 } });
+      const first = Array.isArray(slot.json) && slot.json[0];
+      slotId = first && first.id; slotToken = first && first.token;
+      add('L4', 'G — OTP Lifecycle', 'POST /api/slots → id+token', is2xx(slot.status) && slotId && slotToken ? 'PASS' : 'FAIL', `status ${slot.status}`);
+    }
+
+    if (webhookToken && slotToken) {
+      const code = String(100000 + Math.floor(Math.random() * 899999));
+      const inj = await req('POST', `/api/inbound/${webhookToken}`, {
+        body: { subject: 'Your verification code', text: `Your Mr10x verification code is ${code}. رمز التحقق ${code}` },
+      });
+      const extracted = inj.json && inj.json.extracted;
+      add('L5', 'G — OTP Lifecycle', 'POST /api/inbound → extracts code', is2xx(inj.status) && extracted ? 'PASS' : 'FAIL',
+        `status ${inj.status}, extracted=${!!extracted}${inj.json && inj.json.code ? ' code=' + inj.json.code : ''}`);
+
+      const read = await req('GET', `/api/code/${slotToken}`);
+      const delivered = read.json && read.json.status === 'ready' && String(read.json.code) === code;
+      add('L6', 'G — OTP Lifecycle', 'GET /api/code → delivers injected code (END-TO-END)',
+        is2xx(read.status) && delivered ? 'PASS' : 'FAIL',
+        `status ${read.status}, delivered=${read.json ? read.json.status : '?'}${read.json && read.json.code ? ' code=' + read.json.code : ''}`);
+
+      const slotInfo = await req('GET', `/api/slot/${slotToken}`);
+      add('L7', 'G — OTP Lifecycle', 'GET /api/slot → slot info', is2xx(slotInfo.status) ? 'PASS' : 'FAIL', `status ${slotInfo.status}`);
+    }
+
+    // ── Bug guard B: a fresh OTP must still be delivered after earlier views (slot should not lock out)
+    if (mailboxId && webhookToken) {
+      const sc = await req('POST', '/api/slots', { headers: H, body: { mailbox_id: mailboxId, label: 'QA-C', count: 1 } });
+      const c = Array.isArray(sc.json) && sc.json[0];
+      if (c && c.token) {
+        const c1 = String(100000 + Math.floor(Math.random() * 899999));
+        await req('POST', `/api/inbound/${webhookToken}`, { body: { text: `code ${c1}` } });
+        await req('GET', `/api/code/${c.token}`); // view 1
+        await req('GET', `/api/code/${c.token}`); // view 2
+        const c2 = String(100000 + Math.floor(Math.random() * 899999));
+        await req('POST', `/api/inbound/${webhookToken}`, { body: { text: `code ${c2}` } });
+        const r3 = await req('GET', `/api/code/${c.token}`); // should deliver the NEW code c2
+        const locked = r3.json && r3.json.status === 'exhausted';
+        add('BUG-B', 'M — Bug Guards', 'new OTP still delivered after earlier views',
+          locked ? 'WARN' : 'PASS', locked ? 'LOCKOUT: slot blocks new codes after 2 views until manual reset' : '');
+        if (c.id) await req('DELETE', `/api/slots/${c.id}`, { headers: H });
+      }
+    }
+
+    if (slotId) {
+      const upd = await req('PATCH', `/api/slots/${slotId}`, { headers: H, body: { label: 'QA-SLOT-2' } });
+      add('L8', 'G — OTP Lifecycle', 'PATCH /api/slots/:id', is2xx(upd.status) ? 'PASS' : 'FAIL', `status ${upd.status}`);
+      const rst = await req('PATCH', `/api/slots/${slotId}/reset`, { headers: H });
+      add('L9', 'G — OTP Lifecycle', 'PATCH /api/slots/:id/reset', is2xx(rst.status) ? 'PASS' : 'FAIL', `status ${rst.status}`);
+    }
+  } finally {
+    // CLEANUP — delete only what this run created (keep the QA seller itself)
+    let cleaned = [];
+    if (bearer) {
+      const H = { Authorization: `Bearer ${bearer}` };
+      if (slotId) { const d = await req('DELETE', `/api/slots/${slotId}`, { headers: H }); cleaned.push('slot:' + d.status); }
+      if (mailboxId) { const d = await req('DELETE', `/api/mailboxes/${mailboxId}`, { headers: H }); cleaned.push('mailbox:' + d.status); }
+    }
+    add('L10', 'G — OTP Lifecycle', 'cleanup (delete harness slot+mailbox)', cleaned.length ? 'PASS' : 'SKIP', cleaned.join(' '));
+  }
+}
+
+// ── PHASE 6 — error handling ────────────────────────────────────────────────
+async function errorHandling() {
+  const r36 = await req('GET', '/api/nonexistent-' + rand());
+  add('36', 'J — Error Handling', 'unknown route → 404 (not 500)', r36.status === 404 ? 'PASS' : (r36.status === 500 ? 'FAIL' : 'WARN'), `status ${r36.status}`);
+  const r37 = await req('POST', '/api/login', { body: { email: 'a'.repeat(190) + '@x.com', password: 'x' } });
+  add('37', 'J — Error Handling', 'long email → not 500', r37.status !== 500 && r37.status !== 0 ? 'PASS' : 'FAIL', `status ${r37.status}`);
+  const r38 = await req('GET', `/api/inbound/${rand()}`); // GET on POST route → 404
+  add('38', 'J — Error Handling', 'inbound bad/wrong-method token → not 500', r38.status !== 500 ? 'PASS' : 'FAIL', `status ${r38.status}`);
+  const r39 = await req('GET', `/api/slot/invalid-${rand()}`);
+  add('38b', 'J — Error Handling', 'GET /api/slot/:bad → 404', r39.status === 404 ? 'PASS' : 'WARN', `status ${r39.status}`);
+  const r40 = await req('GET', `/api/code/invalid-${rand()}`);
+  add('38c', 'J — Error Handling', 'GET /api/code/:bad → 404', r40.status === 404 ? 'PASS' : 'WARN', `status ${r40.status}`);
+  // Tap webhook with a non-CAPTURED payload → always 200, no side effects
+  const tap = await req('POST', '/api/pay/tap-webhook', { body: { object: 'event', data: { status: 'INITIATED' } } });
+  add('38d', 'J — Error Handling', 'tap-webhook non-captured → 200, no effect', is2xx(tap.status) ? 'PASS' : 'WARN', `status ${tap.status}`);
+}
+
+// ── PHASE 7 — security headers ──────────────────────────────────────────────
+async function securityHeaders() {
+  const r = await req('GET', '/');
+  add('31', 'I — Security', 'X-Content-Type-Options', hget(r, 'x-content-type-options') ? 'PASS' : 'WARN', hget(r, 'x-content-type-options') || 'missing');
+  add('32', 'I — Security', 'X-Frame-Options or CSP frame-ancestors',
+    (hget(r, 'x-frame-options') || /frame-ancestors/i.test(hget(r, 'content-security-policy'))) ? 'PASS' : 'WARN',
+    hget(r, 'x-frame-options') || hget(r, 'content-security-policy') || 'missing');
+  add('33', 'I — Security', 'no X-Powered-By: Express', /express/i.test(hget(r, 'x-powered-by')) ? 'WARN' : 'PASS', hget(r, 'x-powered-by') || 'hidden');
+  add('34', 'I — Security', 'Content-Type text/html', /text\/html/i.test(hget(r, 'content-type')) ? 'PASS' : 'WARN', hget(r, 'content-type'));
+  const opt = await req('OPTIONS', '/api/login', { headers: { Origin: BASE, 'Access-Control-Request-Method': 'POST' } });
+  add('35', 'I — Security', 'CORS preflight /api/login handled', opt.status !== 500 && opt.status !== 0 ? 'PASS' : 'WARN', `status ${opt.status}, ACAO ${hget(opt, 'access-control-allow-origin') || 'n/a'}`);
+}
+
+// ── PHASE 8 — performance ───────────────────────────────────────────────────
+async function performance() {
+  const h = await req('GET', '/');
+  add('39', 'K — Performance', 'GET / < 2000ms', h.ms < 2000 && is2xx(h.status) ? 'PASS' : 'WARN', `${h.ms}ms`);
+  if (ADMIN_PASSWORD) {
+    const a = await req('POST', '/api/admin/login', { body: { password: ADMIN_PASSWORD } });
+    add('40', 'K — Performance', 'POST /api/admin/login < 1500ms', a.ms < 1500 ? 'PASS' : 'WARN', `${a.ms}ms`);
+  } else add('40', 'K — Performance', 'POST /api/admin/login < 1500ms', 'SKIP', 'no ADMIN_PASSWORD');
+}
+
+// ── PHASE 9 — code integrity (repo checked out by the Action) ───────────────
+async function codeIntegrity() {
+  const fs = await import('node:fs');
+  const read = p => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
+  const a = read('frontend/app.js');
+  add('41', 'L — Code Integrity', "app.js line 2 == let TOKEN = ...",
+    a && (a.split('\n')[1] || '').trim() === "let TOKEN = localStorage.getItem('mr10x_token');" ? 'PASS' : 'FAIL',
+    a ? `line2: ${(a.split('\n')[1] || '').trim()}` : 'not found');
+  const c = read('frontend/code.html');
+  add('42', 'L — Code Integrity', 'code.html API line exact',
+    c && c.includes("const API = window.MR10X_API || 'https://mr10x-production.up.railway.app';") ? 'PASS' : 'FAIL', c ? '' : 'not found');
+  const rp = read('frontend/reset-password.html');
+  add('43', 'L — Code Integrity', "reset-password.html const API = ''",
+    rp && rp.includes("const API = '';") ? 'PASS' : 'FAIL', rp ? '' : 'not found');
+  // Regression guards for fixes shipped 2026-11-29
+  const idx = read('frontend/index.html');
+  add('44', 'L — Code Integrity', 'verify-code input sanitizes paste (OTP 6-digit fix)',
+    idx && /replace\(\/\[\^0-9\]\/g/.test(idx) ? 'PASS' : 'FAIL', idx ? '' : 'not found');
+  const srv = read('backend/src/server.js');
+  add('45', 'L — Code Integrity', 'verification email code has no letter-spacing (clean copy)',
+    srv ? (/letter-spacing:\s*8px;">\$\{safeCode\}/.test(srv) ? 'FAIL' : 'PASS') : 'FAIL', srv ? '' : 'not found');
+  add('46', 'L — Code Integrity', 'DB uses RAILWAY_VOLUME_MOUNT_PATH (persistence)',
+    (read('backend/src/db.js') || '').includes('RAILWAY_VOLUME_MOUNT_PATH') ? 'PASS' : 'FAIL', '');
+}
+
+// ── HTML report ─────────────────────────────────────────────────────────────
+function buildHtml() {
+  const now = new Date().toLocaleString('ar-SA', { timeZone: 'Asia/Riyadh', dateStyle: 'full', timeStyle: 'short' });
+  const c = s => results.filter(r => r.status === s).length;
+  const pass = c('PASS'), fail = c('FAIL'), warn = c('WARN'), skip = c('SKIP');
+  const verdict = fail > 0 ? ['🔴 توجد مشاكل حرجة — تدخل مطلوب', '#ef4444']
+    : (warn > 0 ? ['🟡 توجد تحذيرات — راجع التقرير', '#f59e0b'] : ['🟢 الموقع سليم ومستقر', '#22c55e']);
+  const col = { PASS: '#22c55e', FAIL: '#ef4444', WARN: '#f59e0b', SKIP: '#8a8a99' };
+  const ic = { PASS: '✓', FAIL: '✗', WARN: '!', SKIP: '–' };
+  const ltr = s => `<span style="direction:ltr;unicode-bidi:embed;">${s}</span>`;
+  const row = r => `<div style="color:#d6d6e0;font-size:13px;line-height:1.8;margin-bottom:3px;"><span style="color:${col[r.status]};font-weight:bold;">${ic[r.status]}</span> <b>#${r.id}</b> ${ltr(r.name)}${r.detail ? ` <span style="color:#8a8a99;">— ${ltr(r.detail)}</span>` : ''}</div>`;
+  const tile = (v, l, cc) => `<div style="display:inline-block;background:#111118;border-radius:12px;padding:12px 16px;margin:4px;min-width:82px;border:1px solid #1e1e2a;"><div style="color:${cc};font-size:22px;font-weight:bold;">${v}</div><div style="color:#8a8a99;font-size:12px;">${l}</div></div>`;
+  const sec = (title, tc, items) => items.length ? `<div style="background:#111118;border-right:4px solid ${tc};border-radius:12px;padding:18px 20px;margin-bottom:14px;"><div style="color:${tc};font-size:17px;font-weight:bold;margin-bottom:12px;">${title}</div>${items.map(row).join('')}</div>` : '';
+  return `<div dir="rtl" style="margin:0;padding:24px 12px;background:#0a0a0f;font-family:Arial,sans-serif;"><div style="max-width:640px;margin:0 auto;">
+  <div style="background:#111118;border-radius:16px;padding:28px 24px;text-align:center;border:1px solid #1e1e2a;">
+    <div style="color:#d4af37;font-size:26px;font-weight:bold;margin-bottom:14px;">اهلاً عبد المجيد 👋</div>
+    <div style="color:#d4af37;font-size:30px;font-weight:bold;">🛡️ Mr10x</div>
+    <div style="color:#8a8a99;font-size:14px;margin-top:10px;">${now} (توقيت الرياض)</div>
+    <div style="color:#c9c9d6;font-size:15px;margin-top:6px;">نظام فحص الجودة الشامل</div>
+  </div>
+  <div style="margin:18px 0;text-align:center;">${tile(results.length, 'الإجمالي', '#fff')}${tile(pass, 'نجح', '#22c55e')}${tile(fail, 'فشل', '#ef4444')}${tile(warn, 'تحذيرات', '#f59e0b')}${tile(skip, 'تُخطّي', '#8a8a99')}</div>
+  ${sec('❌ المشاكل المكتشفة', '#ef4444', results.filter(r => r.status === 'FAIL'))}
+  ${sec('⚠️ تحذيرات وملاحظات', '#f59e0b', results.filter(r => r.status === 'WARN'))}
+  ${sec('✅ ما اجتاز الفحص', '#22c55e', results.filter(r => r.status === 'PASS'))}
+  ${sec('⏭️ تم تخطّيها', '#8a8a99', results.filter(r => r.status === 'SKIP'))}
+  <div style="background:#111118;border-radius:12px;padding:22px;text-align:center;border:1px solid #1e1e2a;">
+    <div style="color:${verdict[1]};font-size:20px;font-weight:bold;">${verdict[0]}</div>
+    <div style="color:#8a8a99;font-size:13px;margin-top:10px;">${pass} نجح · ${fail} فشل · ${warn} تحذير · ${skip} تُخطّي</div>
+    <div style="color:#55556a;font-size:12px;margin-top:14px;border-top:1px solid #1e1e2a;padding-top:14px;">Mr10x Quality Assurance System | تقرير آلي يومي | mr10x.co</div>
+  </div></div></div>`;
+}
+
+async function sendEmail(html) {
+  const subject = `🛡️ تقرير Mr10x الصباحي — ${new Date().toLocaleDateString('ar-SA', { timeZone: 'Asia/Riyadh' })}`;
+  if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
+    const nodemailer = (await import('nodemailer')).default;
+    const tx = nodemailer.createTransport({ service: 'gmail', auth: { user: process.env.GMAIL_USER, pass: process.env.GMAIL_APP_PASSWORD } });
+    await tx.sendMail({ from: `Mr10x QA <${process.env.GMAIL_USER}>`, to: REPORT_TO, subject, html });
+    console.log('Report sent via Gmail SMTP'); return;
+  }
+  if (process.env.RESEND_API_KEY) {
+    const r = await fetch('https://api.resend.com/emails', { method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: process.env.RESEND_FROM || 'onboarding@resend.dev', to: REPORT_TO, subject, html }) });
+    if (!r.ok) throw new Error('Resend ' + r.status + ' ' + (await r.text())); console.log('Report sent via Resend'); return;
+  }
+  throw new Error('No email method configured');
+}
+
+(async () => {
+  await phase(staticPages);
+  await phase(authRejection);
+  await phase(adminSuite);
+  await phase(signupValidation);
+  await phase(otpLifecycle);
+  await phase(errorHandling);
+  await phase(securityHeaders);
+  await phase(performance);
+  await phase(codeIntegrity);
+
+  const fail = results.filter(r => r.status === 'FAIL').length;
+  const pass = results.filter(r => r.status === 'PASS').length;
+  console.log(`Done: ${pass} pass / ${fail} fail / ${results.length} total`);
+  try { await sendEmail(buildHtml()); } catch (e) { console.error('EMAIL ERROR:', e.message); process.exitCode = 1; }
+  if (fail > 0) process.exitCode = 1;
+})();
