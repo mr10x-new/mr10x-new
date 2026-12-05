@@ -360,7 +360,7 @@ async function loadMailboxes() {
       ? `<button class="btn-sm danger" data-action="disconnect-gmail" data-id="${mb.id}">قطع الاتصال</button>`
       : isImap
         ? `${mb.status === 'error' ? `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">إعادة الربط</button>` : ''}<button class="btn-sm danger" data-action="disconnect-imap" data-id="${mb.id}">قطع الاتصال</button>`
-        : `<button class="btn-sm accent" data-action="connect-gmail" data-id="${mb.id}">ربط حساب بالجيميل</button><button class="btn-sm" data-action="connect-imap" data-id="${mb.id}">ربط بكلمة تطبيق</button>`;
+        : `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">ربط بكلمة تطبيق</button>`;
     return `
       <div class="card">
         <div class="card-row">
