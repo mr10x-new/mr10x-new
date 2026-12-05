@@ -818,6 +818,10 @@ body {
 .imap-num { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #0e0e12; display: inline-flex; align-items: center; justify-content: center; font-weight: 900; font-size: 14px; flex: none; }
 .imap-pic { background: #f6f7f9; color: #1f2430; border-radius: 10px; padding: 12px; margin-bottom: 10px; }
 .imap-shot { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--border); margin-bottom: 10px; }
+.imap-time { background: var(--accent-dim); border: 1px solid rgba(245,159,11,0.35); color: var(--accent); border-radius: 10px; padding: 9px 12px; font-weight: 700; font-size: 14px; text-align: center; margin-bottom: 12px; }
+.imap-sub { margin: 0 0 12px; padding: 0; list-style: none; counter-reset: sub; font-size: 13px; color: var(--muted); line-height: 1.6; }
+.imap-sub li { counter-increment: sub; display: flex; gap: 8px; align-items: flex-start; margin-bottom: 6px; }
+.imap-sub li::before { content: counter(sub); flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--accent); color: var(--accent); font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
 .imap-cap { font-size: 13px; color: var(--muted); line-height: 1.6; margin-bottom: 10px; }
 .pic-row { display: flex; align-items: center; gap: 10px; }
 .pic-ico { font-size: 20px; }
@@ -1167,6 +1171,7 @@ body {
       <button class="modal-close" onclick="closeModal('imap-modal')">✕</button>
     </div>
     <div class="modal-body imap-body">
+      <div class="imap-time">⏱ الربط ياخذ دقيقة وحدة بس</div>
       <div class="imap-box">الصندوق: <b dir="ltr" id="imap-email"></b></div>
       <div class="imap-warn" id="imap-ms-warn">حسابات Outlook و Hotmail غالباً ما تقبل هذه الطريقة. استخدمها مع Gmail أو بريد آخر.</div>
 
@@ -1174,9 +1179,12 @@ body {
       <div class="imap-step">
         <div class="imap-step-head"><span class="imap-num">1</span><span>فعّل التحقق بخطوتين</span></div>
         <img class="imap-shot" src="/img/imap-1.png" alt="صفحة التحقق بخطوتين في جوجل" loading="lazy">
-        <div class="imap-cap">في المكان المحدد بالأحمر، هنا تأكد أن حسابك مفعّل عليه الدخول بخطوتين.</div>
+        <ol class="imap-sub">
+          <li>سجّل دخول بحساب جوجل اللي تبغى تربطه.</li>
+          <li>تأكد إن التحقق بخطوتين مفعّل عندك (المكان المحدد بالأحمر في الصورة).</li>
+          <li>ارجع لهذا الموقع وكمّل الربط من الخطوة 2 تحت.</li>
+        </ol>
         <a class="imap-link" id="imap-link-2sv" href="https://myaccount.google.com/signinoptions/twosv" target="_blank" rel="noopener noreferrer">ادخل هنا وفعّله ↗</a>
-        <div class="imap-note">بعد ما تفعّل التحقق بخطوتين وتخلّص، ارجع لهذه الصفحة وكمّل الخطوة 2 اللي تحت. ولو كان مفعّل من قبل، تخطَّ هذه الخطوة.</div>
       </div>
 
       <!-- الخطوة 2 -->
