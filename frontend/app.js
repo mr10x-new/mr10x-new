@@ -357,7 +357,7 @@ async function loadMailboxes() {
     const isConnected = !!mb.gmail_connected;
     const isMs = !isConnected && !!mb.ms_connected;
     const isImap = !isConnected && !isMs && !!mb.imap_connected;
-    const isMsEmail = /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(mb.email || '');
+    const isMsEmail = mb.provider ? mb.provider === 'outlook' : /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(mb.email || '');
     const badge = isConnected
       ? `<span class="badge badge-green">Gmail متصل</span>`
       : isMs
@@ -550,11 +550,19 @@ function copyLink(url) {
 function openModal(id) { document.getElementById(id).classList.add('open'); }
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 
+function pickProvider(p) {
+  const row = document.getElementById('mb-provider');
+  row.dataset.value = p;
+  row.querySelectorAll('.prov-btn').forEach(b => b.classList.toggle('active', b.dataset.prov === p));
+  document.getElementById('mb-email').placeholder = p === 'outlook' ? 'shop@outlook.com' : 'shop@gmail.com';
+}
+
 function openAddMailbox() {
   document.getElementById('mb-email').value = '';
   document.getElementById('mb-label').value = '';
   document.getElementById('mb-err').style.display = 'none';
   document.getElementById('mb-ok').style.display = 'none';
+  pickProvider('gmail');
   openModal('add-mailbox-modal');
 }
 
@@ -626,7 +634,7 @@ async function addMailbox() {
   try {
     const r = await apiFetch('/api/mailboxes', {
       method: 'POST',
-      body: JSON.stringify({ email, label })
+      body: JSON.stringify({ email, label, provider: document.getElementById('mb-provider').dataset.value })
     });
     const data = await r.json();
     if (!r.ok) { errEl.textContent = data.error || 'فشل الإضافة'; errEl.style.display = 'block'; return; }

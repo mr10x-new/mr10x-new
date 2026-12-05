@@ -936,7 +936,7 @@ app.post('/api/mailboxes/:id/gmail-disconnect', authMiddleware, (req, res) => {
 
 app.get('/api/mailboxes', authMiddleware, (req, res) => {
   const rows = db.prepare(`
-    SELECT id, email, label, status, last_sync, last_error, webhook_token,
+    SELECT id, email, label, status, last_sync, last_error, webhook_token, provider,
            gmail_email,
            CASE WHEN gmail_refresh_token IS NOT NULL THEN 1 ELSE 0 END as gmail_connected,
            CASE WHEN password LIKE '${IMAP_MARK}%' THEN 1 ELSE 0 END as imap_connected,
@@ -950,13 +950,14 @@ app.get('/api/mailboxes', authMiddleware, (req, res) => {
 app.post('/api/mailboxes', authMiddleware, (req, res) => {
   const { email, label } = req.body || {};
   if (!email) return res.status(400).json({ error: 'البريد الإلكتروني مطلوب' });
+  const provider = req.body?.provider === 'outlook' ? 'outlook' : req.body?.provider === 'gmail' ? 'gmail' : null;
   const mailboxCount = db.prepare('SELECT COUNT(*) as cnt FROM mailboxes WHERE seller_id = ?').get(req.seller.id);
   if (mailboxCount.cnt >= 500) return res.status(400).json({ error: 'تعذّر إضافة صندوق البريد، يرجى التواصل مع الدعم.' });
   const id = randomUUID();
   const webhookToken = randomUUID();
-  db.prepare(`INSERT INTO mailboxes (id, seller_id, email, imap_host, imap_port, password, label, status, webhook_token)
-    VALUES (?, ?, ?, '', 993, '', ?, 'active', ?)`)
-    .run(id, req.seller.id, email.toLowerCase().trim(), label || '', webhookToken);
+  db.prepare(`INSERT INTO mailboxes (id, seller_id, email, imap_host, imap_port, password, label, status, webhook_token, provider)
+    VALUES (?, ?, ?, '', 993, '', ?, 'active', ?, ?)`)
+    .run(id, req.seller.id, email.toLowerCase().trim(), label || '', webhookToken, provider);
   res.json({ id, email, label: label || '', status: 'active', webhook_token: webhookToken });
 });
 

@@ -156,7 +156,7 @@ try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_token_expiry  INTEGER DEFA
 try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_last_sync_ts  INTEGER DEFAULT NULL`); } catch {}
 try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_email         TEXT DEFAULT NULL`); } catch {}
 // Outlook (Microsoft OAuth)
-for (const c of ['ms_refresh_token TEXT', 'ms_access_token TEXT', 'ms_token_expiry INTEGER', 'ms_last_sync_ts INTEGER', 'ms_email TEXT']) {
+for (const c of ['ms_refresh_token TEXT', 'ms_access_token TEXT', 'ms_token_expiry INTEGER', 'ms_last_sync_ts INTEGER', 'ms_email TEXT', 'provider TEXT']) {
   try { db.exec(`ALTER TABLE mailboxes ADD COLUMN ${c} DEFAULT NULL`); } catch {}
 }
 
