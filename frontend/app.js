@@ -671,7 +671,8 @@ function autoFillSlotEmail() {
 function openAddSlot() {
   if (!mailboxCache.length) { toast('أضف صندوق إيميل أولاً'); return; }
   const sel = document.getElementById('slot-mailbox');
-  sel.innerHTML = mailboxCache.map(m => `<option value="${m.id}">${escapeHtml(m.email)}</option>`).join('');
+  const mbType = m => (m.ms_connected || m.provider === 'outlook' || (!m.provider && /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(m.email || ''))) ? 'Outlook' : 'Gmail';
+  sel.innerHTML = mailboxCache.map(m => `<option value="${m.id}">${escapeHtml(m.email)} (${mbType(m)})</option>`).join('');
   document.getElementById('slot-label').value = '';
   document.getElementById('slot-account-pass').value = '';
   document.getElementById('slot-count').value = '1';
