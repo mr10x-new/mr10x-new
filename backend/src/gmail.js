@@ -277,7 +277,7 @@ export async function pollGmailMailboxes(db) {
               code,
               from.toLowerCase().slice(0, 200),
               subject.slice(0, 200),
-              now,
+              Math.min(now, internalDate || now), // the email's own time, so the newest email wins
               now + 10 * 60
             );
             db.prepare('UPDATE slots SET code_attempts = 0 WHERE id = ?').run(slot.id);
