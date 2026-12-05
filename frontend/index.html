@@ -807,6 +807,41 @@ body {
 
 .modal-body { padding: 22px 24px 24px; }
 
+/* ── App-password connect dialog ── */
+.imap-modal { max-width: 460px; display: flex; flex-direction: column; max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); }
+.imap-body { overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.imap-box { font-size: 13px; color: var(--muted); margin-bottom: 12px; word-break: break-all; }
+.imap-box b { color: var(--text); font-weight: 600; }
+.imap-warn { display: none; background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.25); color: #fca5a5; border-radius: 10px; padding: 10px 12px; font-size: 13px; margin-bottom: 12px; }
+.imap-step { background: var(--bg); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+.imap-step-head { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; margin-bottom: 12px; }
+.imap-num { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #0e0e12; display: inline-flex; align-items: center; justify-content: center; font-weight: 900; font-size: 14px; flex: none; }
+.imap-pic { background: #f6f7f9; color: #1f2430; border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+.imap-shot { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--border); margin-bottom: 10px; }
+.imap-time { background: var(--accent-dim); border: 1px solid rgba(245,159,11,0.35); color: var(--accent); border-radius: 10px; padding: 9px 12px; font-weight: 700; font-size: 14px; text-align: center; margin-bottom: 12px; }
+.imap-sub { margin: 0 0 12px; padding: 0; list-style: none; counter-reset: sub; font-size: 13px; color: var(--muted); line-height: 1.6; }
+.imap-sub li { counter-increment: sub; display: flex; gap: 8px; align-items: flex-start; margin-bottom: 6px; }
+.imap-sub li::before { content: counter(sub); flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--accent); color: var(--accent); font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
+.imap-cap { font-size: 13px; color: var(--muted); line-height: 1.6; margin-bottom: 10px; }
+.pic-row { display: flex; align-items: center; gap: 10px; }
+.pic-ico { font-size: 20px; }
+.pic-txt { flex: 1; font-weight: 700; font-size: 14px; line-height: 1.3; }
+.pic-txt small, .pic-label small { display: block; font-weight: 400; font-size: 11px; color: #6b7280; direction: ltr; text-align: right; }
+.pic-toggle { width: 40px; height: 22px; border-radius: 20px; background: #22a559; position: relative; flex: none; }
+.pic-toggle i { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; }
+.pic-label { font-size: 12px; font-weight: 700; margin-bottom: 6px; }
+.pic-label small { display: inline; margin-inline-start: 6px; }
+.pic-input { background: #fff; border: 1.5px solid #3b6fe0; border-radius: 6px; padding: 8px 10px; font-size: 14px; text-align: left; }
+.pic-btn { display: inline-block; margin-top: 8px; background: #3b6fe0; color: #fff; border-radius: 18px; padding: 6px 16px; font-size: 13px; font-weight: 700; }
+.pic-code { background: #fff; border: 1px dashed #9aa3b2; border-radius: 6px; padding: 10px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 16px; letter-spacing: 1px; text-align: center; font-weight: 700; }
+.pic-cap { font-size: 12px; color: #4b5563; margin-top: 8px; }
+.imap-link { display: flex; align-items: center; justify-content: center; background: var(--accent-dim); border: 1px solid rgba(245,159,11,0.35); color: var(--accent); border-radius: 10px; padding: 10px; font-weight: 700; font-size: 14px; text-decoration: none; }
+.imap-link:hover { background: rgba(245,159,11,0.2); }
+.imap-note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.imap-step .modal-err { margin: 0 0 4px; }
+@media (max-width: 480px) { .imap-modal { max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); } }
+
+
 .modal-field { margin-bottom: 16px; }
 
 .modal-field label {
@@ -1129,6 +1164,56 @@ body {
 <!-- ═══════════════════ MODALS ═══════════════════ -->
 
 <!-- Add Mailbox -->
+<div class="modal-overlay" id="imap-modal" onclick="if(event.target===this)closeModal('imap-modal')">
+  <div class="modal imap-modal">
+    <div class="modal-header">
+      <span class="modal-title">ربط بكلمة مرور التطبيق</span>
+      <button class="modal-close" onclick="closeModal('imap-modal')">✕</button>
+    </div>
+    <div class="modal-body imap-body">
+      <div class="imap-time">⏱ الربط ياخذ دقيقة وحدة بس</div>
+      <div class="imap-box">الصندوق: <b dir="ltr" id="imap-email"></b></div>
+      <div class="imap-warn" id="imap-ms-warn">حسابات Outlook و Hotmail غالباً ما تقبل هذه الطريقة. استخدمها مع Gmail أو بريد آخر.</div>
+
+      <!-- الخطوة 1 -->
+      <div class="imap-step">
+        <div class="imap-step-head"><span class="imap-num">1</span><span>فعّل التحقق بخطوتين</span></div>
+        <img class="imap-shot" src="/img/imap-1.png" alt="صفحة التحقق بخطوتين في جوجل" loading="lazy">
+        <ol class="imap-sub">
+          <li>سجّل دخول بحساب جوجل اللي تبغى تربطه.</li>
+          <li>تأكد إن التحقق بخطوتين مفعّل عندك (المكان المحدد بالأحمر في الصورة).</li>
+          <li>ارجع لهذا الموقع وكمّل الربط من الخطوة 2 تحت.</li>
+        </ol>
+        <a class="imap-link" id="imap-link-2sv" href="https://myaccount.google.com/signinoptions/twosv" target="_blank" rel="noopener noreferrer">ادخل هنا وفعّله ↗</a>
+      </div>
+
+      <!-- الخطوة 2 -->
+      <div class="imap-step">
+        <div class="imap-step-head"><span class="imap-num">2</span><span>أنشئ كلمة مرور للتطبيق</span></div>
+        <img class="imap-shot" src="/img/imap-2.png" alt="صفحة كلمات مرور التطبيقات" loading="lazy">
+        <div class="imap-cap">اكتب أي اسم في الخانة (مثلاً Mr10x)، بعدين اضغط زر Create اللي عليه الدائرة الحمراء.</div>
+        <a class="imap-link" id="imap-link-app" href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">ادخل هنا وأنشئ الكلمة ↗</a>
+      </div>
+
+      <!-- الخطوة 3 -->
+      <div class="imap-step">
+        <div class="imap-step-head"><span class="imap-num">3</span><span>انسخ الكلمة والصقها هنا</span></div>
+        <img class="imap-shot" src="/img/imap-3.png" alt="نافذة كلمة المرور اللي أنشأها جوجل" loading="lazy">
+        <div class="imap-cap">بتطلع لك كلمة من 16 حرف داخل المربع الأحمر. انسخها كلها والصقها في الخانة تحت، وبعدها اضغط «ربط الصندوق».</div>
+        <div class="modal-err" id="imap-err"></div>
+        <div class="modal-field" style="margin:10px 0 0">
+          <input type="password" id="imap-pass" placeholder="xxxx xxxx xxxx xxxx" dir="ltr" autocomplete="off" spellcheck="false" aria-label="كلمة مرور التطبيق">
+        </div>
+        <button class="btn-primary" id="imap-submit" style="margin-top:12px;" onclick="submitImap()">ربط الصندوق</button>
+      </div>
+
+      <div class="modal-hint">
+        ليست كلمة مرور حسابك العادية. نحفظها مشفّرة، ونستخدمها لقراءة الرسائل الجديدة واستخراج الرموز منها فقط، وتقدر تلغيها من حسابك في أي وقت.
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="add-mailbox-modal" onclick="if(event.target===this)closeModal('add-mailbox-modal')">
   <div class="modal">
     <div class="modal-header">

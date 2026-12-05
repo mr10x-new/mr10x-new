@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import db from './db.js';
 import { pollAll } from './poller.js';
+import { guessHost, isSafeImapHost, testConnection as testImap, packPassword, friendlyImapError, pollImapMailboxes, IMAP_MARK } from './imap.js';
 import { encryptPassword, decryptPassword } from './crypto-utils.js';
 import { extractCode } from './extract.js';
 import {
@@ -517,7 +518,8 @@ app.post('/api/verify-email', (req, res) => {
     `
   }).catch(err => console.error('Welcome email failed:', err));
 
-  res.json({ pending: true });
+  // Return the session token so the dashboard works right after verification
+  res.json({ token: apiToken, name: record.name });
 });
 
 // POST /api/resend-verify — resend the verification code for a pending signup
@@ -893,7 +895,8 @@ app.get('/api/mailboxes', authMiddleware, (req, res) => {
   const rows = db.prepare(`
     SELECT id, email, label, status, last_sync, last_error, webhook_token,
            gmail_email,
-           CASE WHEN gmail_refresh_token IS NOT NULL THEN 1 ELSE 0 END as gmail_connected
+           CASE WHEN gmail_refresh_token IS NOT NULL THEN 1 ELSE 0 END as gmail_connected,
+           CASE WHEN password LIKE '${IMAP_MARK}%' THEN 1 ELSE 0 END as imap_connected
     FROM mailboxes WHERE seller_id = ?
   `).all(req.seller.id);
   res.json(rows);
@@ -911,6 +914,36 @@ app.post('/api/mailboxes', authMiddleware, (req, res) => {
     VALUES (?, ?, ?, '', 993, '', ?, 'active', ?)`)
     .run(id, req.seller.id, email.toLowerCase().trim(), label || '', webhookToken);
   res.json({ id, email, label: label || '', status: 'active', webhook_token: webhookToken });
+});
+
+// ربط الصندوق بـ «كلمة مرور التطبيق» (IMAP) — بديل لا يحتاج موافقة Google
+app.post('/api/mailboxes/:id/imap-connect', authMiddleware, async (req, res) => {
+  if (!rateLimit(`imap-connect:${req.seller.id}`, 8, 15 * 60_000)) {
+    return res.status(429).json({ error: 'rate_limited', message: 'محاولات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
+  }
+  const mailbox = db.prepare('SELECT * FROM mailboxes WHERE id = ? AND seller_id = ?').get(req.params.id, req.seller.id);
+  if (!mailbox) return res.status(404).json({ error: 'not_found' });
+  if (mailbox.gmail_refresh_token) return res.status(400).json({ error: 'gmail_connected', message: 'الصندوق مربوط بـ Gmail. اقطع الاتصال أولاً.' });
+  // Google shows app passwords in groups of four separated by spaces — strip them.
+  const pass = String(req.body?.password || '').replace(/\s+/g, '');
+  if (pass.length < 8 || pass.length > 128) return res.status(400).json({ error: 'bad_password', message: 'كلمة مرور التطبيق غير صحيحة.' });
+  const host = String(req.body?.host || guessHost(mailbox.email)).toLowerCase().trim();
+  if (!isSafeImapHost(host)) return res.status(400).json({ error: 'bad_host', message: 'خادم البريد غير مسموح.' });
+  try {
+    await testImap(mailbox.email, pass, host, 993);
+  } catch (err) {
+    return res.status(400).json({ error: 'imap_failed', message: friendlyImapError(err) });
+  }
+  const now = Math.floor(Date.now() / 1000);
+  db.prepare(`UPDATE mailboxes SET password = ?, imap_host = ?, imap_port = 993, status = 'active', last_error = NULL, last_sync = ? WHERE id = ?`)
+    .run(packPassword(pass), host, now, mailbox.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/mailboxes/:id/imap-disconnect', authMiddleware, (req, res) => {
+  const r = db.prepare(`UPDATE mailboxes SET password = '', imap_host = '', status = 'active', last_error = NULL WHERE id = ? AND seller_id = ? AND password LIKE ?`)
+    .run(req.params.id, req.seller.id, IMAP_MARK + '%');
+  res.json({ ok: true, changed: r.changes });
 });
 
 app.delete('/api/mailboxes/:id', authMiddleware, (req, res) => {
@@ -1146,6 +1179,10 @@ app.get('/api/code/:token', (req, res) => {
 
 // ─── Polling ──────────────────────────────────────────────────────────────────
 pollAll();
+
+// IMAP (app password) polling — كل 60 ثانية
+setTimeout(() => pollImapMailboxes(db), 20_000);
+setInterval(() => pollImapMailboxes(db), 60_000);
 
 // Gmail polling — كل 60 ثانية
 if (gmailEnabled()) {
