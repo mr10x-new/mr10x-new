@@ -817,6 +817,8 @@ body {
 .imap-step-head { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; margin-bottom: 12px; }
 .imap-num { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #0e0e12; display: inline-flex; align-items: center; justify-content: center; font-weight: 900; font-size: 14px; flex: none; }
 .imap-pic { background: #f6f7f9; color: #1f2430; border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+.imap-shot { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--border); margin-bottom: 10px; }
+.imap-cap { font-size: 13px; color: var(--muted); line-height: 1.6; margin-bottom: 10px; }
 .pic-row { display: flex; align-items: center; gap: 10px; }
 .pic-ico { font-size: 20px; }
 .pic-txt { flex: 1; font-weight: 700; font-size: 14px; line-height: 1.3; }
@@ -1171,10 +1173,8 @@ body {
       <!-- الخطوة 1 -->
       <div class="imap-step">
         <div class="imap-step-head"><span class="imap-num">1</span><span>فعّل التحقق بخطوتين</span></div>
-        <div class="imap-pic" aria-hidden="true">
-          <div class="pic-row"><span class="pic-ico">🔐</span><span class="pic-txt">التحقق بخطوتين<small>2-Step Verification</small></span><span class="pic-toggle"><i></i></span></div>
-          <div class="pic-cap">لازم يكون «مفعّل» مثل الصورة</div>
-        </div>
+        <img class="imap-shot" src="/img/imap-1.png" alt="صفحة التحقق بخطوتين في جوجل" loading="lazy">
+        <div class="imap-cap">هذا الزر الأحمر معناه إن التحقق بخطوتين مفعّل عندك. لو ما شفته، فعّله من الرابط تحت.</div>
         <a class="imap-link" id="imap-link-2sv" href="https://myaccount.google.com/signinoptions/twosv" target="_blank" rel="noopener noreferrer">ادخل هنا وفعّله ↗</a>
         <div class="imap-note">لو مفعّل من قبل، تخطَّ هذه الخطوة.</div>
       </div>
@@ -1182,22 +1182,16 @@ body {
       <!-- الخطوة 2 -->
       <div class="imap-step">
         <div class="imap-step-head"><span class="imap-num">2</span><span>أنشئ كلمة مرور للتطبيق</span></div>
-        <div class="imap-pic" aria-hidden="true">
-          <div class="pic-label">اسم التطبيق <small>App name</small></div>
-          <div class="pic-input" dir="ltr">Mr10x</div>
-          <div class="pic-btn">إنشاء · Create</div>
-          <div class="pic-cap">اكتب أي اسم (مثلاً Mr10x) واضغط إنشاء</div>
-        </div>
+        <img class="imap-shot" src="/img/imap-2.png" alt="صفحة كلمات مرور التطبيقات" loading="lazy">
+        <div class="imap-cap">اكتب أي اسم في الخانة (مثلاً Mr10x)، بعدين اضغط زر Create اللي عليه الدائرة الحمراء.</div>
         <a class="imap-link" id="imap-link-app" href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">ادخل هنا وأنشئ الكلمة ↗</a>
       </div>
 
       <!-- الخطوة 3 -->
       <div class="imap-step">
         <div class="imap-step-head"><span class="imap-num">3</span><span>انسخ الكلمة والصقها هنا</span></div>
-        <div class="imap-pic" aria-hidden="true">
-          <div class="pic-code" dir="ltr">abcd efgh ijkl mnop</div>
-          <div class="pic-cap">بتطلع لك كلمة من 16 حرف بهذا الشكل، انسخها كلها</div>
-        </div>
+        <img class="imap-shot" src="/img/imap-3.png" alt="نافذة كلمة المرور اللي أنشأها جوجل" loading="lazy">
+        <div class="imap-cap">بتطلع لك كلمة من 16 حرف داخل المربع الأحمر. انسخها كلها والصقها في الخانة تحت، وبعدها اضغط «ربط الصندوق».</div>
         <div class="modal-err" id="imap-err"></div>
         <div class="modal-field" style="margin:10px 0 0">
           <input type="password" id="imap-pass" placeholder="xxxx xxxx xxxx xxxx" dir="ltr" autocomplete="off" spellcheck="false" aria-label="كلمة مرور التطبيق">
