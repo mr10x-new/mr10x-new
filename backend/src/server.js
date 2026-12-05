@@ -1180,9 +1180,9 @@ app.get('/api/code/:token', (req, res) => {
 // ─── Polling ──────────────────────────────────────────────────────────────────
 pollAll();
 
-// IMAP (app password) polling — كل 60 ثانية
-setTimeout(() => pollImapMailboxes(db), 20_000);
-setInterval(() => pollImapMailboxes(db), 60_000);
+// IMAP (app password) polling — كل 5 ثواني
+setTimeout(() => pollImapMailboxes(db), 5_000);
+setInterval(() => pollImapMailboxes(db), 5_000);
 
 // Gmail polling — كل 60 ثانية
 if (gmailEnabled()) {

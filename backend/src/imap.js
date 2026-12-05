@@ -197,7 +197,7 @@ async function pollOne(db, mailbox) {
         if (exists) continue;
         db.prepare(`INSERT INTO codes (id, slot_id, code, email_from, email_subj, received_at, expires_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?)`)
-          .run(randomUUID(), slot.id, code, msg.from.toLowerCase().slice(0, 200), msg.subject.slice(0, 200), now, now + 10 * 60);
+          .run(randomUUID(), slot.id, code, msg.from.toLowerCase().slice(0, 200), msg.subject.slice(0, 200), Math.min(now, msg.internalDate || now), now + 10 * 60);
         db.prepare('UPDATE slots SET code_attempts = 0 WHERE id = ?').run(slot.id);
         codesFound++;
       }
