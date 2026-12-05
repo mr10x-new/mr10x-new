@@ -79,6 +79,17 @@ async function staticPages() {
   const ct = hget(appjs, 'content-type');
   add('7', 'B — Assets', 'GET /app.js', is2xx(appjs.status) ? (/javascript/i.test(ct) ? 'PASS' : 'WARN') : 'FAIL', `status ${appjs.status}, ct ${ct}`);
   add('8', 'B — Assets', 'homepage <meta charset>', /<meta[^>]+charset/i.test(homeHtml) ? 'PASS' : 'FAIL', '');
+  // SEO basics — keep the site discoverable
+  add('SEO-1', 'O — SEO', 'homepage meta description', /<meta[^>]+name=["']description["'][^>]+content=["'][^"']{50,}/i.test(homeHtml) ? 'PASS' : 'FAIL', '');
+  add('SEO-2', 'O — SEO', 'homepage canonical + JSON-LD', /rel=["']canonical["']/i.test(homeHtml) && /application\/ld\+json/i.test(homeHtml) ? 'PASS' : 'FAIL', '');
+  for (const [id, p2, re] of [['SEO-3', '/robots.txt', /Sitemap:/i], ['SEO-4', '/sitemap.xml', /<urlset/i], ['SEO-5', '/otp-netflix.html', /<h1/i]]) {
+    const r2 = await req('GET', p2);
+    add(id, 'O — SEO', 'GET ' + p2, is2xx(r2.status) && re.test(r2.text || '') ? 'PASS' : 'FAIL', `status ${r2.status}`);
+  }
+  const fav = await req('GET', '/favicon.ico');
+  add('SEO-6', 'O — SEO', 'GET /favicon.ico', is2xx(fav.status) ? 'PASS' : 'FAIL', `status ${fav.status}`);
+  const lr = await req('GET', '/landing.html');
+  add('SEO-7', 'O — SEO', '/landing.html redirects to /', lr.status === 301 ? 'PASS' : 'FAIL', `status ${lr.status}`);
   add('9', 'B — Assets', 'homepage <meta viewport>', /<meta[^>]+name=["']viewport/i.test(homeHtml) ? 'PASS' : 'FAIL', '');
   add('10', 'B — Assets', '#trial-banner on public landing', /id=["']trial-banner/i.test(homeHtml) ? 'PASS' : 'WARN', 'lives in index.html/dashboard, not landing');
   const env = await req('GET', '/.env');

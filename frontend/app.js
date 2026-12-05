@@ -238,7 +238,7 @@ function switchTab(name, el) {
 }
 
 async function apiFetch(path, opts = {}) {
-  return fetch(API + path, {
+  const r = await fetch(API + path, {
     ...opts,
     headers: {
       'Content-Type': 'application/json',
@@ -246,6 +246,13 @@ async function apiFetch(path, opts = {}) {
       ...(opts.headers || {})
     }
   });
+  // Session no longer valid — send the seller back to the login screen
+  if (r.status === 401 && TOKEN) {
+    document.querySelectorAll('.modal-overlay.open').forEach(m => m.classList.remove('open'));
+    logout();
+    if (typeof toast === 'function') toast('انتهت الجلسة، سجّل الدخول من جديد');
+  }
+  return r;
 }
 
 async function loadAll() {

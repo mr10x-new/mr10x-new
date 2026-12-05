@@ -36,6 +36,7 @@ app.use('/api/inbound', express.text({ limit: '64kb' }));
 app.use('/api/inbound', express.urlencoded({ extended: false, limit: '64kb' }));
 // F-03: security headers (without helmet — no network access)
 app.use((req, res, next) => {
+  res.removeHeader('X-Powered-By');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-XSS-Protection', '1; mode=block');
@@ -47,6 +48,8 @@ app.use((req, res, next) => {
 });
 
 // ─── Serve Frontend ───────────────────────────────────────────────────────────
+// SEO: one canonical home URL
+app.get('/landing.html', (req, res) => res.redirect(301, '/'));
 app.get('/', (req, res) => {
   res.sendFile(join(__dirname, '../../frontend/landing.html'));
 });
@@ -149,7 +152,7 @@ function authMiddleware(req, res, next) {
   const token = req.headers.authorization?.replace('Bearer ', '');
   if (!token) return res.status(401).json({ error: 'Unauthorized' });
   const seller = db.prepare('SELECT * FROM sellers WHERE api_token = ?').get(token);
-  if (!seller) return res.status(401).json({ error: 'Invalid token' });
+  if (!seller) return res.status(401).json({ error: 'انتهت الجلسة، سجّل الدخول من جديد' });
   if (seller.status === 'pending')  return res.status(403).json({ error: 'pending' });
   if (seller.status === 'rejected') return res.status(403).json({ error: 'rejected' });
   // F-07: enforce subscription expiry
@@ -358,13 +361,13 @@ async function sendVerificationEmail(toEmail, toName, code) {
 // POST /api/register — إرسال كود التحقق على الإيميل
 app.post('/api/register', async (req, res) => {
   const { name, email, password, phone, plan_type } = req.body || {};
-  if (!name || !email || !password) return res.status(400).json({ error: 'Missing fields' });
+  if (!name || !email || !password) return res.status(400).json({ error: 'عبّ جميع الخانات المطلوبة' });
   // N-07: enforce minimum password length consistently (matches /api/reset-password)
   if (password.length < 6) return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' });
   // B-06: validate email format before hitting the DB
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Invalid email format' });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'صيغة البريد الإلكتروني غير صحيحة' });
   const existing = db.prepare('SELECT id FROM sellers WHERE email = ?').get(email.toLowerCase());
-  if (existing) return res.status(409).json({ error: 'Email already registered' });
+  if (existing) return res.status(409).json({ error: 'البريد الإلكتروني مسجّل مسبقاً، سجّل الدخول' });
 
   const validPlan = ['plan1', 'plan2', 'plan3'].includes(plan_type) ? plan_type : 'plan2';
 
@@ -404,7 +407,7 @@ app.post('/api/verify-email', (req, res) => {
   // X-03: rate limit — 10 attempts per 15 minutes per IP to prevent OTP brute-force
   const ip = req.ip;
   if (!rateLimit(`verify-email:${ip}`, 10, 15 * 60_000)) {
-    return res.status(429).json({ error: 'Too many attempts. Try again later.' });
+    return res.status(429).json({ error: 'محاولات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
   }
 
   const record = db.prepare('SELECT * FROM email_verifications WHERE id = ?').get(verifyId);
@@ -554,13 +557,13 @@ app.post('/api/login', (req, res) => {
   // X-02: rate limit — 10 attempts per 15 minutes per IP to prevent brute-force
   const ip = req.ip;
   if (!rateLimit(`login:${ip}`, 10, 15 * 60_000)) {
-    return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
+    return res.status(429).json({ error: 'محاولات دخول كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
   }
 
   const { email, password } = req.body || {};
   const seller = db.prepare('SELECT * FROM sellers WHERE email = ?').get(String(email).toLowerCase());
 
-  if (!seller) return res.status(401).json({ error: 'Invalid credentials' });
+  if (!seller) return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
 
   // F-04: try PBKDF2 hash first (new accounts and already-migrated accounts)
   let expectedHash = hashPw(password, seller.salt || null);
@@ -571,12 +574,12 @@ app.post('/api/login', (req, res) => {
       // Try legacy SHA-256+salt for accounts that existed before the F-04 fix
       const legacyHash = hashPwLegacy(password, seller.salt);
       if (!safeCompare(legacyHash, seller.password)) {
-        return res.status(401).json({ error: 'Invalid credentials' });
+        return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
       }
       // Legacy hash matched — will re-hash with PBKDF2 below
       needsMigration = true;
     } else {
-      return res.status(401).json({ error: 'Invalid credentials' });
+      return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
     }
   }
 
@@ -605,13 +608,13 @@ app.post('/api/login', (req, res) => {
 // POST /api/forgot-password — طلب إعادة تعيين كلمة المرور (F-11, F-13)
 app.post('/api/forgot-password', async (req, res) => {
   const { email } = req.body || {};
-  if (!email) return res.status(400).json({ error: 'Email required' });
+  if (!email) return res.status(400).json({ error: 'أدخل البريد الإلكتروني' });
 
   // F-13: rate limit by IP — 5 requests per 10 minutes
   // N-02: use req.ip (trust proxy=1 set above) instead of parsing X-Forwarded-For manually
   const ip = req.ip;
   if (!rateLimit(`fp:${ip}`, 5, 10 * 60_000)) {
-    return res.status(429).json({ error: 'Too many requests. Please wait before trying again.' });
+    return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
   }
 
   const seller = db.prepare('SELECT * FROM sellers WHERE email = ?').get(String(email).toLowerCase());
@@ -1114,7 +1117,7 @@ app.get('/api/slot/:token', (req, res) => {
   // N-02: use req.ip (trust proxy=1 set above)
   const ip = req.ip;
   if (!rateLimit(`slot:${ip}`, 10, 60_000)) {
-    return res.status(429).json({ error: 'Too many requests.' });
+    return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً.' });
   }
   const slot = db.prepare('SELECT * FROM slots WHERE token = ?').get(req.params.token);
   if (!slot) return res.status(404).json({ error: 'Invalid link' });
@@ -1135,7 +1138,7 @@ app.get('/api/code/:token', (req, res) => {
   // N-05: rate limit — 20 req/min per IP (prevent enumeration/scraping)
   const ip = req.ip;
   if (!rateLimit(`code:${ip}`, 20, 60_000)) {
-    return res.status(429).json({ error: 'Too many requests.' });
+    return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً.' });
   }
 
   const slot = db.prepare('SELECT * FROM slots WHERE token = ?').get(req.params.token);
