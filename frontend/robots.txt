@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin
+Disallow: /admin.html
+Disallow: /code.html
+Disallow: /reset-password.html
+Disallow: /thank-you.html
+
+Sitemap: https://mr10x.co/sitemap.xml

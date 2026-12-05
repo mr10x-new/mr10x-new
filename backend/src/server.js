@@ -8,6 +8,7 @@ import db from './db.js';
 import { pollAll } from './poller.js';
 import { guessHost, isSafeImapHost, testConnection as testImap, packPassword, friendlyImapError, pollImapMailboxes, IMAP_MARK } from './imap.js';
 import { encryptPassword, decryptPassword } from './crypto-utils.js';
+import { outlookEnabled, getOutlookAuthUrl, exchangeOutlookCode, getOutlookAddress, storeOutlookTokens, pollOutlookMailboxes } from './outlook.js';
 import { extractCode } from './extract.js';
 import {
   gmailEnabled, makeOAuthState, parseOAuthState,
@@ -36,6 +37,7 @@ app.use('/api/inbound', express.text({ limit: '64kb' }));
 app.use('/api/inbound', express.urlencoded({ extended: false, limit: '64kb' }));
 // F-03: security headers (without helmet — no network access)
 app.use((req, res, next) => {
+  res.removeHeader('X-Powered-By');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-XSS-Protection', '1; mode=block');
@@ -47,6 +49,8 @@ app.use((req, res, next) => {
 });
 
 // ─── Serve Frontend ───────────────────────────────────────────────────────────
+// SEO: one canonical home URL
+app.get('/landing.html', (req, res) => res.redirect(301, '/'));
 app.get('/', (req, res) => {
   res.sendFile(join(__dirname, '../../frontend/landing.html'));
 });
@@ -149,7 +153,7 @@ function authMiddleware(req, res, next) {
   const token = req.headers.authorization?.replace('Bearer ', '');
   if (!token) return res.status(401).json({ error: 'Unauthorized' });
   const seller = db.prepare('SELECT * FROM sellers WHERE api_token = ?').get(token);
-  if (!seller) return res.status(401).json({ error: 'Invalid token' });
+  if (!seller) return res.status(401).json({ error: 'انتهت الجلسة، سجّل الدخول من جديد' });
   if (seller.status === 'pending')  return res.status(403).json({ error: 'pending' });
   if (seller.status === 'rejected') return res.status(403).json({ error: 'rejected' });
   // F-07: enforce subscription expiry
@@ -358,13 +362,13 @@ async function sendVerificationEmail(toEmail, toName, code) {
 // POST /api/register — إرسال كود التحقق على الإيميل
 app.post('/api/register', async (req, res) => {
   const { name, email, password, phone, plan_type } = req.body || {};
-  if (!name || !email || !password) return res.status(400).json({ error: 'Missing fields' });
+  if (!name || !email || !password) return res.status(400).json({ error: 'عبّ جميع الخانات المطلوبة' });
   // N-07: enforce minimum password length consistently (matches /api/reset-password)
   if (password.length < 6) return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' });
   // B-06: validate email format before hitting the DB
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Invalid email format' });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'صيغة البريد الإلكتروني غير صحيحة' });
   const existing = db.prepare('SELECT id FROM sellers WHERE email = ?').get(email.toLowerCase());
-  if (existing) return res.status(409).json({ error: 'Email already registered' });
+  if (existing) return res.status(409).json({ error: 'البريد الإلكتروني مسجّل مسبقاً، سجّل الدخول' });
 
   const validPlan = ['plan1', 'plan2', 'plan3'].includes(plan_type) ? plan_type : 'plan2';
 
@@ -404,7 +408,7 @@ app.post('/api/verify-email', (req, res) => {
   // X-03: rate limit — 10 attempts per 15 minutes per IP to prevent OTP brute-force
   const ip = req.ip;
   if (!rateLimit(`verify-email:${ip}`, 10, 15 * 60_000)) {
-    return res.status(429).json({ error: 'Too many attempts. Try again later.' });
+    return res.status(429).json({ error: 'محاولات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
   }
 
   const record = db.prepare('SELECT * FROM email_verifications WHERE id = ?').get(verifyId);
@@ -554,13 +558,13 @@ app.post('/api/login', (req, res) => {
   // X-02: rate limit — 10 attempts per 15 minutes per IP to prevent brute-force
   const ip = req.ip;
   if (!rateLimit(`login:${ip}`, 10, 15 * 60_000)) {
-    return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
+    return res.status(429).json({ error: 'محاولات دخول كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
   }
 
   const { email, password } = req.body || {};
   const seller = db.prepare('SELECT * FROM sellers WHERE email = ?').get(String(email).toLowerCase());
 
-  if (!seller) return res.status(401).json({ error: 'Invalid credentials' });
+  if (!seller) return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
 
   // F-04: try PBKDF2 hash first (new accounts and already-migrated accounts)
   let expectedHash = hashPw(password, seller.salt || null);
@@ -571,12 +575,12 @@ app.post('/api/login', (req, res) => {
       // Try legacy SHA-256+salt for accounts that existed before the F-04 fix
       const legacyHash = hashPwLegacy(password, seller.salt);
       if (!safeCompare(legacyHash, seller.password)) {
-        return res.status(401).json({ error: 'Invalid credentials' });
+        return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
       }
       // Legacy hash matched — will re-hash with PBKDF2 below
       needsMigration = true;
     } else {
-      return res.status(401).json({ error: 'Invalid credentials' });
+      return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
     }
   }
 
@@ -605,13 +609,13 @@ app.post('/api/login', (req, res) => {
 // POST /api/forgot-password — طلب إعادة تعيين كلمة المرور (F-11, F-13)
 app.post('/api/forgot-password', async (req, res) => {
   const { email } = req.body || {};
-  if (!email) return res.status(400).json({ error: 'Email required' });
+  if (!email) return res.status(400).json({ error: 'أدخل البريد الإلكتروني' });
 
   // F-13: rate limit by IP — 5 requests per 10 minutes
   // N-02: use req.ip (trust proxy=1 set above) instead of parsing X-Forwarded-For manually
   const ip = req.ip;
   if (!rateLimit(`fp:${ip}`, 5, 10 * 60_000)) {
-    return res.status(429).json({ error: 'Too many requests. Please wait before trying again.' });
+    return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
   }
 
   const seller = db.prepare('SELECT * FROM sellers WHERE email = ?').get(String(email).toLowerCase());
@@ -872,6 +876,45 @@ app.get('/api/auth/gmail/callback', async (req, res) => {
   }
 });
 
+// ─── Outlook (Microsoft OAuth) ────────────────────────────────────────────────
+app.get('/api/auth/outlook/start', authMiddleware, (req, res) => {
+  if (!outlookEnabled()) return res.status(503).json({ error: 'outlook_not_configured' });
+  const mailbox = db.prepare('SELECT id, email FROM mailboxes WHERE id = ? AND seller_id = ?').get(req.query.mailbox_id || '', req.seller.id);
+  if (!mailbox) return res.status(404).json({ error: 'not_found' });
+  res.json({ url: getOutlookAuthUrl(makeOAuthState(mailbox.id, req.seller.id), mailbox.email) });
+});
+
+app.get('/api/auth/outlook/callback', async (req, res) => {
+  const fail = (m) => res.redirect('/index.html?outlook_error=' + encodeURIComponent(m));
+  if (!outlookEnabled()) return fail('الخدمة غير مفعّلة');
+  const { code, state, error } = req.query;
+  if (error) return fail(error === 'access_denied' ? 'ألغيت الموافقة' : 'رفضت مايكروسوفت الطلب');
+  const parsed = code && state ? parseOAuthState(String(state)) : null;
+  if (!parsed) return fail('انتهت صلاحية الطلب، حاول مرة أخرى');
+  const mailbox = db.prepare('SELECT id, email FROM mailboxes WHERE id = ? AND seller_id = ?').get(parsed.mailboxId, parsed.sellerId);
+  if (!mailbox) return fail('الصندوق غير موجود');
+  try {
+    const tokens = await exchangeOutlookCode(String(code));
+    if (!tokens.refresh_token) return fail('لم تمنح مايكروسوفت صلاحية الاتصال الدائم');
+    let addr = null;
+    try { addr = await getOutlookAddress(tokens.access_token); } catch {}
+    // The seller must sign in with the same address as the mailbox they are connecting
+    if (addr && addr !== String(mailbox.email).toLowerCase()) return fail('سجّلت دخول بحساب مختلف عن بريد الصندوق (' + addr + ')');
+    storeOutlookTokens(db, mailbox.id, tokens, addr);
+    res.redirect('/index.html?outlook_connected=1');
+  } catch (err) {
+    console.error('[Outlook OAuth] callback error:', String(err.message || err).slice(0, 160));
+    fail('فشل الاتصال بـ Outlook');
+  }
+});
+
+app.post('/api/mailboxes/:id/outlook-disconnect', authMiddleware, (req, res) => {
+  const r = db.prepare(`UPDATE mailboxes SET ms_refresh_token = NULL, ms_access_token = NULL, ms_token_expiry = NULL, ms_email = NULL, last_error = NULL, status = 'active'
+                        WHERE id = ? AND seller_id = ?`).run(req.params.id, req.seller.id);
+  if (!r.changes) return res.status(404).json({ error: 'not_found' });
+  res.json({ ok: true });
+});
+
 // Disconnect Gmail from a mailbox
 app.post('/api/mailboxes/:id/gmail-disconnect', authMiddleware, (req, res) => {
   const mailbox = db.prepare('SELECT id FROM mailboxes WHERE id = ? AND seller_id = ?')
@@ -893,10 +936,11 @@ app.post('/api/mailboxes/:id/gmail-disconnect', authMiddleware, (req, res) => {
 
 app.get('/api/mailboxes', authMiddleware, (req, res) => {
   const rows = db.prepare(`
-    SELECT id, email, label, status, last_sync, last_error, webhook_token,
+    SELECT id, email, label, status, last_sync, last_error, webhook_token, provider,
            gmail_email,
            CASE WHEN gmail_refresh_token IS NOT NULL THEN 1 ELSE 0 END as gmail_connected,
-           CASE WHEN password LIKE '${IMAP_MARK}%' THEN 1 ELSE 0 END as imap_connected
+           CASE WHEN password LIKE '${IMAP_MARK}%' THEN 1 ELSE 0 END as imap_connected,
+           CASE WHEN ms_refresh_token IS NOT NULL THEN 1 ELSE 0 END as ms_connected
     FROM mailboxes WHERE seller_id = ?
   `).all(req.seller.id);
   res.json(rows);
@@ -906,13 +950,14 @@ app.get('/api/mailboxes', authMiddleware, (req, res) => {
 app.post('/api/mailboxes', authMiddleware, (req, res) => {
   const { email, label } = req.body || {};
   if (!email) return res.status(400).json({ error: 'البريد الإلكتروني مطلوب' });
+  const provider = req.body?.provider === 'outlook' ? 'outlook' : req.body?.provider === 'gmail' ? 'gmail' : null;
   const mailboxCount = db.prepare('SELECT COUNT(*) as cnt FROM mailboxes WHERE seller_id = ?').get(req.seller.id);
   if (mailboxCount.cnt >= 500) return res.status(400).json({ error: 'تعذّر إضافة صندوق البريد، يرجى التواصل مع الدعم.' });
   const id = randomUUID();
   const webhookToken = randomUUID();
-  db.prepare(`INSERT INTO mailboxes (id, seller_id, email, imap_host, imap_port, password, label, status, webhook_token)
-    VALUES (?, ?, ?, '', 993, '', ?, 'active', ?)`)
-    .run(id, req.seller.id, email.toLowerCase().trim(), label || '', webhookToken);
+  db.prepare(`INSERT INTO mailboxes (id, seller_id, email, imap_host, imap_port, password, label, status, webhook_token, provider)
+    VALUES (?, ?, ?, '', 993, '', ?, 'active', ?, ?)`)
+    .run(id, req.seller.id, email.toLowerCase().trim(), label || '', webhookToken, provider);
   res.json({ id, email, label: label || '', status: 'active', webhook_token: webhookToken });
 });
 
@@ -1114,7 +1159,7 @@ app.get('/api/slot/:token', (req, res) => {
   // N-02: use req.ip (trust proxy=1 set above)
   const ip = req.ip;
   if (!rateLimit(`slot:${ip}`, 10, 60_000)) {
-    return res.status(429).json({ error: 'Too many requests.' });
+    return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً.' });
   }
   const slot = db.prepare('SELECT * FROM slots WHERE token = ?').get(req.params.token);
   if (!slot) return res.status(404).json({ error: 'Invalid link' });
@@ -1135,7 +1180,7 @@ app.get('/api/code/:token', (req, res) => {
   // N-05: rate limit — 20 req/min per IP (prevent enumeration/scraping)
   const ip = req.ip;
   if (!rateLimit(`code:${ip}`, 20, 60_000)) {
-    return res.status(429).json({ error: 'Too many requests.' });
+    return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً.' });
   }
 
   const slot = db.prepare('SELECT * FROM slots WHERE token = ?').get(req.params.token);
@@ -1183,6 +1228,13 @@ pollAll();
 // IMAP (app password) polling — كل 5 ثواني
 setTimeout(() => pollImapMailboxes(db), 5_000);
 setInterval(() => pollImapMailboxes(db), 5_000);
+
+// Outlook (Microsoft Graph) polling — كل 10 ثواني
+if (outlookEnabled()) {
+  setTimeout(() => pollOutlookMailboxes(db), 8_000);
+  setInterval(() => pollOutlookMailboxes(db), 10_000);
+  console.log('[Outlook] Polling enabled — every 10s');
+}
 
 // Gmail polling — كل 60 ثانية
 if (gmailEnabled()) {

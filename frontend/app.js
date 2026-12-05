@@ -238,7 +238,7 @@ function switchTab(name, el) {
 }
 
 async function apiFetch(path, opts = {}) {
-  return fetch(API + path, {
+  const r = await fetch(API + path, {
     ...opts,
     headers: {
       'Content-Type': 'application/json',
@@ -246,6 +246,13 @@ async function apiFetch(path, opts = {}) {
       ...(opts.headers || {})
     }
   });
+  // Session no longer valid — send the seller back to the login screen
+  if (r.status === 401 && TOKEN) {
+    document.querySelectorAll('.modal-overlay.open').forEach(m => m.classList.remove('open'));
+    logout();
+    if (typeof toast === 'function') toast('انتهت الجلسة، سجّل الدخول من جديد');
+  }
+  return r;
 }
 
 async function loadAll() {
@@ -348,9 +355,15 @@ async function loadMailboxes() {
 
   container.innerHTML = list.map(mb => {
     const isConnected = !!mb.gmail_connected;
-    const isImap = !isConnected && !!mb.imap_connected;
+    const isMs = !isConnected && !!mb.ms_connected;
+    const isImap = !isConnected && !isMs && !!mb.imap_connected;
+    const isMsEmail = mb.provider ? mb.provider === 'outlook' : /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(mb.email || '');
     const badge = isConnected
       ? `<span class="badge badge-green">Gmail متصل</span>`
+      : isMs
+        ? (mb.status === 'error'
+            ? `<span class="badge badge-red" title="${escapeHtml(mb.last_error || '')}">فشل الاتصال</span>`
+            : `<span class="badge badge-green">Outlook متصل</span>`)
       : isImap
         ? (mb.status === 'error'
             ? `<span class="badge badge-red" title="${escapeHtml(mb.last_error || '')}">فشل الاتصال</span>`
@@ -358,9 +371,13 @@ async function loadMailboxes() {
         : `<span class="badge badge-muted">غير متصل</span>`;
     const connectBtn = isConnected
       ? `<button class="btn-sm danger" data-action="disconnect-gmail" data-id="${mb.id}">قطع الاتصال</button>`
+      : isMs
+        ? `${mb.status === 'error' ? `<button class="btn-sm accent" data-action="connect-outlook" data-id="${mb.id}">إعادة الربط</button>` : ''}<button class="btn-sm danger" data-action="disconnect-outlook" data-id="${mb.id}">قطع الاتصال</button>`
       : isImap
         ? `${mb.status === 'error' ? `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">إعادة الربط</button>` : ''}<button class="btn-sm danger" data-action="disconnect-imap" data-id="${mb.id}">قطع الاتصال</button>`
-        : `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">ربط حسابك في Gmail</button>`;
+        : isMsEmail
+          ? `<button class="btn-sm accent" data-action="connect-outlook" data-id="${mb.id}">ربط حسابك في مايكروسوفت (Outlook)</button>`
+          : `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">ربط حسابك في Gmail</button>`;
     return `
       <div class="card">
         <div class="card-row">
@@ -379,6 +396,24 @@ async function loadMailboxes() {
         </div>
       </div>`;
   }).join('');
+}
+
+async function connectOutlook(mailboxId) {
+  try {
+    const r = await apiFetch('/api/auth/outlook/start?mailbox_id=' + mailboxId);
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.url) {
+      toast(r.status === 503 ? 'ربط Outlook غير مفعّل حالياً — تواصل مع الدعم' : 'فشل بدء ربط Outlook');
+      return;
+    }
+    window.location.href = data.url;
+  } catch { toast('تعذّر الاتصال، حاول مرة أخرى'); }
+}
+
+async function disconnectOutlook(mailboxId) {
+  const r = await apiFetch('/api/mailboxes/' + mailboxId + '/outlook-disconnect', { method: 'POST' });
+  toast(r.ok ? 'تم قطع الاتصال' : 'فشل قطع الاتصال');
+  if (r.ok) loadAll();
 }
 
 async function connectGmail(mailboxId) {
@@ -515,11 +550,19 @@ function copyLink(url) {
 function openModal(id) { document.getElementById(id).classList.add('open'); }
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 
+function pickProvider(p) {
+  const row = document.getElementById('mb-provider');
+  row.dataset.value = p;
+  row.querySelectorAll('.prov-btn').forEach(b => b.classList.toggle('active', b.dataset.prov === p));
+  document.getElementById('mb-email').placeholder = p === 'outlook' ? 'shop@outlook.com' : 'shop@gmail.com';
+}
+
 function openAddMailbox() {
   document.getElementById('mb-email').value = '';
   document.getElementById('mb-label').value = '';
   document.getElementById('mb-err').style.display = 'none';
   document.getElementById('mb-ok').style.display = 'none';
+  pickProvider('gmail');
   openModal('add-mailbox-modal');
 }
 
@@ -532,6 +575,14 @@ document.addEventListener('DOMContentLoaded', () => {
   if (params.get('gmail_connected') === '1') {
     toast('تم ربط Gmail بنجاح ✓');
     window.history.replaceState({}, '', window.location.pathname);
+  }
+  if (params.get('outlook_connected') === '1') {
+    toast('تم ربط Outlook بنجاح ✓');
+    history.replaceState({}, '', location.pathname);
+  }
+  if (params.get('outlook_error')) {
+    toast('فشل ربط Outlook: ' + params.get('outlook_error'));
+    history.replaceState({}, '', location.pathname);
   }
   if (params.get('gmail_error')) {
     toast('فشل ربط Gmail: ' + params.get('gmail_error'));
@@ -548,6 +599,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (action === 'connect-gmail')    connectGmail(id);
       if (action === 'disconnect-gmail') disconnectGmail(id);
       if (action === 'connect-imap')     openImapModal(id);
+      if (action === 'connect-outlook')    connectOutlook(id);
+      if (action === 'disconnect-outlook') disconnectOutlook(id);
       if (action === 'disconnect-imap')  disconnectImap(id);
       if (action === 'delete-mailbox')   deleteMailbox(id);
     });
@@ -581,7 +634,7 @@ async function addMailbox() {
   try {
     const r = await apiFetch('/api/mailboxes', {
       method: 'POST',
-      body: JSON.stringify({ email, label })
+      body: JSON.stringify({ email, label, provider: document.getElementById('mb-provider').dataset.value })
     });
     const data = await r.json();
     if (!r.ok) { errEl.textContent = data.error || 'فشل الإضافة'; errEl.style.display = 'block'; return; }
