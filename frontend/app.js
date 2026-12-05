@@ -376,7 +376,7 @@ async function loadMailboxes() {
       : isImap
         ? `${mb.status === 'error' ? `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">إعادة الربط</button>` : ''}<button class="btn-sm danger" data-action="disconnect-imap" data-id="${mb.id}">قطع الاتصال</button>`
         : isMsEmail
-          ? `<button class="btn-sm accent" data-action="connect-outlook" data-id="${mb.id}">ربط حسابك في Outlook</button>`
+          ? `<button class="btn-sm accent" data-action="connect-outlook" data-id="${mb.id}">ربط حسابك في مايكروسوفت (Outlook)</button>`
           : `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">ربط حسابك في Gmail</button>`;
     return `
       <div class="card">
