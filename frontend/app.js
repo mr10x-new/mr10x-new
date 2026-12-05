@@ -355,9 +355,15 @@ async function loadMailboxes() {
 
   container.innerHTML = list.map(mb => {
     const isConnected = !!mb.gmail_connected;
-    const isImap = !isConnected && !!mb.imap_connected;
+    const isMs = !isConnected && !!mb.ms_connected;
+    const isImap = !isConnected && !isMs && !!mb.imap_connected;
+    const isMsEmail = /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(mb.email || '');
     const badge = isConnected
       ? `<span class="badge badge-green">Gmail متصل</span>`
+      : isMs
+        ? (mb.status === 'error'
+            ? `<span class="badge badge-red" title="${escapeHtml(mb.last_error || '')}">فشل الاتصال</span>`
+            : `<span class="badge badge-green">Outlook متصل</span>`)
       : isImap
         ? (mb.status === 'error'
             ? `<span class="badge badge-red" title="${escapeHtml(mb.last_error || '')}">فشل الاتصال</span>`
@@ -365,9 +371,13 @@ async function loadMailboxes() {
         : `<span class="badge badge-muted">غير متصل</span>`;
     const connectBtn = isConnected
       ? `<button class="btn-sm danger" data-action="disconnect-gmail" data-id="${mb.id}">قطع الاتصال</button>`
+      : isMs
+        ? `${mb.status === 'error' ? `<button class="btn-sm accent" data-action="connect-outlook" data-id="${mb.id}">إعادة الربط</button>` : ''}<button class="btn-sm danger" data-action="disconnect-outlook" data-id="${mb.id}">قطع الاتصال</button>`
       : isImap
         ? `${mb.status === 'error' ? `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">إعادة الربط</button>` : ''}<button class="btn-sm danger" data-action="disconnect-imap" data-id="${mb.id}">قطع الاتصال</button>`
-        : `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">ربط حسابك في Gmail</button>`;
+        : isMsEmail
+          ? `<button class="btn-sm accent" data-action="connect-outlook" data-id="${mb.id}">ربط حسابك في Outlook</button>`
+          : `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">ربط حسابك في Gmail</button>`;
     return `
       <div class="card">
         <div class="card-row">
@@ -386,6 +396,24 @@ async function loadMailboxes() {
         </div>
       </div>`;
   }).join('');
+}
+
+async function connectOutlook(mailboxId) {
+  try {
+    const r = await apiFetch('/api/auth/outlook/start?mailbox_id=' + mailboxId);
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.url) {
+      toast(r.status === 503 ? 'ربط Outlook غير مفعّل حالياً — تواصل مع الدعم' : 'فشل بدء ربط Outlook');
+      return;
+    }
+    window.location.href = data.url;
+  } catch { toast('تعذّر الاتصال، حاول مرة أخرى'); }
+}
+
+async function disconnectOutlook(mailboxId) {
+  const r = await apiFetch('/api/mailboxes/' + mailboxId + '/outlook-disconnect', { method: 'POST' });
+  toast(r.ok ? 'تم قطع الاتصال' : 'فشل قطع الاتصال');
+  if (r.ok) loadAll();
 }
 
 async function connectGmail(mailboxId) {
@@ -540,6 +568,14 @@ document.addEventListener('DOMContentLoaded', () => {
     toast('تم ربط Gmail بنجاح ✓');
     window.history.replaceState({}, '', window.location.pathname);
   }
+  if (params.get('outlook_connected') === '1') {
+    toast('تم ربط Outlook بنجاح ✓');
+    history.replaceState({}, '', location.pathname);
+  }
+  if (params.get('outlook_error')) {
+    toast('فشل ربط Outlook: ' + params.get('outlook_error'));
+    history.replaceState({}, '', location.pathname);
+  }
   if (params.get('gmail_error')) {
     toast('فشل ربط Gmail: ' + params.get('gmail_error'));
     window.history.replaceState({}, '', window.location.pathname);
@@ -555,6 +591,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (action === 'connect-gmail')    connectGmail(id);
       if (action === 'disconnect-gmail') disconnectGmail(id);
       if (action === 'connect-imap')     openImapModal(id);
+      if (action === 'connect-outlook')    connectOutlook(id);
+      if (action === 'disconnect-outlook') disconnectOutlook(id);
       if (action === 'disconnect-imap')  disconnectImap(id);
       if (action === 'delete-mailbox')   deleteMailbox(id);
     });

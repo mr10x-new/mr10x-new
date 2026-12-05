@@ -79,6 +79,8 @@ async function staticPages() {
   const ct = hget(appjs, 'content-type');
   add('7', 'B — Assets', 'GET /app.js', is2xx(appjs.status) ? (/javascript/i.test(ct) ? 'PASS' : 'WARN') : 'FAIL', `status ${appjs.status}, ct ${ct}`);
   add('8', 'B — Assets', 'homepage <meta charset>', /<meta[^>]+charset/i.test(homeHtml) ? 'PASS' : 'FAIL', '');
+  const ol = await req('GET', '/api/auth/outlook/start?mailbox_id=x');
+  add('OUTLOOK-1', 'N — App Password', 'Outlook connect requires seller login', ol.status === 401 ? 'PASS' : 'FAIL', `status ${ol.status}`);
   // SEO basics — keep the site discoverable
   add('SEO-1', 'O — SEO', 'homepage meta description', /<meta[^>]+name=["']description["'][^>]+content=["'][^"']{50,}/i.test(homeHtml) ? 'PASS' : 'FAIL', '');
   add('SEO-2', 'O — SEO', 'homepage canonical + JSON-LD', /rel=["']canonical["']/i.test(homeHtml) && /application\/ld\+json/i.test(homeHtml) ? 'PASS' : 'FAIL', '');

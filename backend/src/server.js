@@ -8,6 +8,7 @@ import db from './db.js';
 import { pollAll } from './poller.js';
 import { guessHost, isSafeImapHost, testConnection as testImap, packPassword, friendlyImapError, pollImapMailboxes, IMAP_MARK } from './imap.js';
 import { encryptPassword, decryptPassword } from './crypto-utils.js';
+import { outlookEnabled, getOutlookAuthUrl, exchangeOutlookCode, getOutlookAddress, storeOutlookTokens, pollOutlookMailboxes } from './outlook.js';
 import { extractCode } from './extract.js';
 import {
   gmailEnabled, makeOAuthState, parseOAuthState,
@@ -875,6 +876,45 @@ app.get('/api/auth/gmail/callback', async (req, res) => {
   }
 });
 
+// ─── Outlook (Microsoft OAuth) ────────────────────────────────────────────────
+app.get('/api/auth/outlook/start', authMiddleware, (req, res) => {
+  if (!outlookEnabled()) return res.status(503).json({ error: 'outlook_not_configured' });
+  const mailbox = db.prepare('SELECT id, email FROM mailboxes WHERE id = ? AND seller_id = ?').get(req.query.mailbox_id || '', req.seller.id);
+  if (!mailbox) return res.status(404).json({ error: 'not_found' });
+  res.json({ url: getOutlookAuthUrl(makeOAuthState(mailbox.id, req.seller.id), mailbox.email) });
+});
+
+app.get('/api/auth/outlook/callback', async (req, res) => {
+  const fail = (m) => res.redirect('/index.html?outlook_error=' + encodeURIComponent(m));
+  if (!outlookEnabled()) return fail('الخدمة غير مفعّلة');
+  const { code, state, error } = req.query;
+  if (error) return fail(error === 'access_denied' ? 'ألغيت الموافقة' : 'رفضت مايكروسوفت الطلب');
+  const parsed = code && state ? parseOAuthState(String(state)) : null;
+  if (!parsed) return fail('انتهت صلاحية الطلب، حاول مرة أخرى');
+  const mailbox = db.prepare('SELECT id, email FROM mailboxes WHERE id = ? AND seller_id = ?').get(parsed.mailboxId, parsed.sellerId);
+  if (!mailbox) return fail('الصندوق غير موجود');
+  try {
+    const tokens = await exchangeOutlookCode(String(code));
+    if (!tokens.refresh_token) return fail('لم تمنح مايكروسوفت صلاحية الاتصال الدائم');
+    let addr = null;
+    try { addr = await getOutlookAddress(tokens.access_token); } catch {}
+    // The seller must sign in with the same address as the mailbox they are connecting
+    if (addr && addr !== String(mailbox.email).toLowerCase()) return fail('سجّلت دخول بحساب مختلف عن بريد الصندوق (' + addr + ')');
+    storeOutlookTokens(db, mailbox.id, tokens, addr);
+    res.redirect('/index.html?outlook_connected=1');
+  } catch (err) {
+    console.error('[Outlook OAuth] callback error:', String(err.message || err).slice(0, 160));
+    fail('فشل الاتصال بـ Outlook');
+  }
+});
+
+app.post('/api/mailboxes/:id/outlook-disconnect', authMiddleware, (req, res) => {
+  const r = db.prepare(`UPDATE mailboxes SET ms_refresh_token = NULL, ms_access_token = NULL, ms_token_expiry = NULL, ms_email = NULL, last_error = NULL, status = 'active'
+                        WHERE id = ? AND seller_id = ?`).run(req.params.id, req.seller.id);
+  if (!r.changes) return res.status(404).json({ error: 'not_found' });
+  res.json({ ok: true });
+});
+
 // Disconnect Gmail from a mailbox
 app.post('/api/mailboxes/:id/gmail-disconnect', authMiddleware, (req, res) => {
   const mailbox = db.prepare('SELECT id FROM mailboxes WHERE id = ? AND seller_id = ?')
@@ -899,7 +939,8 @@ app.get('/api/mailboxes', authMiddleware, (req, res) => {
     SELECT id, email, label, status, last_sync, last_error, webhook_token,
            gmail_email,
            CASE WHEN gmail_refresh_token IS NOT NULL THEN 1 ELSE 0 END as gmail_connected,
-           CASE WHEN password LIKE '${IMAP_MARK}%' THEN 1 ELSE 0 END as imap_connected
+           CASE WHEN password LIKE '${IMAP_MARK}%' THEN 1 ELSE 0 END as imap_connected,
+           CASE WHEN ms_refresh_token IS NOT NULL THEN 1 ELSE 0 END as ms_connected
     FROM mailboxes WHERE seller_id = ?
   `).all(req.seller.id);
   res.json(rows);
@@ -1186,6 +1227,13 @@ pollAll();
 // IMAP (app password) polling — كل 5 ثواني
 setTimeout(() => pollImapMailboxes(db), 5_000);
 setInterval(() => pollImapMailboxes(db), 5_000);
+
+// Outlook (Microsoft Graph) polling — كل 10 ثواني
+if (outlookEnabled()) {
+  setTimeout(() => pollOutlookMailboxes(db), 8_000);
+  setInterval(() => pollOutlookMailboxes(db), 10_000);
+  console.log('[Outlook] Polling enabled — every 10s');
+}
 
 // Gmail polling — كل 60 ثانية
 if (gmailEnabled()) {
