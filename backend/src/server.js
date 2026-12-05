@@ -518,7 +518,8 @@ app.post('/api/verify-email', (req, res) => {
     `
   }).catch(err => console.error('Welcome email failed:', err));
 
-  res.json({ pending: true });
+  // Return the session token so the dashboard works right after verification
+  res.json({ token: apiToken, name: record.name });
 });
 
 // POST /api/resend-verify — resend the verification code for a pending signup
