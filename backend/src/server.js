@@ -747,6 +747,21 @@ app.patch('/api/admin/sellers/:id/subscription', adminMiddleware, (req, res) => 
   res.json({ ok: true });
 });
 
+// Add (or take away) days from a seller's subscription. Extends from the current end date,
+// or from today when the subscription is empty or already over.
+app.patch('/api/admin/sellers/:id/add-days', adminMiddleware, (req, res) => {
+  const days = Number((req.body || {}).days);
+  if (!Number.isInteger(days) || days === 0 || days < -3650 || days > 3650)
+    return res.status(400).json({ error: 'عدد الأيام يجب أن يكون رقماً صحيحاً بين -3650 و 3650' });
+  const row = db.prepare('SELECT subscription_expires_at FROM sellers WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'المتجر غير موجود' });
+  const now = Math.floor(Date.now() / 1000);
+  const base = Math.max(now, row.subscription_expires_at || 0);
+  const next = Math.max(now, base + days * 86400);
+  db.prepare('UPDATE sellers SET subscription_expires_at = ? WHERE id = ?').run(next, req.params.id);
+  res.json({ ok: true, subscription_expires_at: next, days_left: Math.ceil((next - now) / 86400) });
+});
+
 app.patch('/api/admin/sellers/:id/plan', adminMiddleware, (req, res) => {
   const { plan_type } = req.body || {};
   if (!['plan1', 'plan2', 'plan3'].includes(plan_type))

@@ -431,6 +431,20 @@
   /* ── Date ── */
   .date-cell { font-size: 12px; color: var(--muted); white-space: nowrap; }
 
+  /* ── Simple subscription line ── */
+  .mail-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .sub-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .days-left { font-size: 13px; font-weight: 700; min-width: 74px; }
+  .days-left.ok { color: var(--success); }
+  .days-left.expiring { color: var(--warning); }
+  .days-left.expired { color: var(--danger); }
+  .days-left.none { color: var(--muted); font-weight: 500; }
+  .days-input {
+    width: 64px; padding: 6px 8px; background: var(--surface2); border: 1px solid var(--border);
+    border-radius: 8px; color: var(--text); font-family: 'Tajawal', sans-serif; font-size: 13px; text-align: center;
+  }
+  .days-input:focus { outline: none; border-color: var(--accent); }
+  .btn-sub:disabled { opacity: .5; cursor: default; }
   /* ── Subscription Input ── */
   .sub-row {
     display: flex;
@@ -932,12 +946,8 @@ function renderTable(tab, sellers) {
     return;
   }
 
+  const now = Math.floor(Date.now() / 1000);
   const rows = sellers.map(s => {
-    const wa = s.phone ? `<a class="wa-link" href="https://wa.me/966${s.phone.replace(/^0/, '')}" target="_blank" rel="noopener">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>
-      ${escapeHtml(s.phone)}
-    </a>` : '<span style="color:var(--muted);font-size:12px">—</span>';
-
     const statusLabel = { pending:'قيد المراجعة', active:'نشط', rejected:'مرفوض' }[s.status] || s.status;
 
     // أزرار الإجراءات حسب الحالة
@@ -946,54 +956,39 @@ function renderTable(tab, sellers) {
       actions += `<button class="btn btn-success" onclick="approveSeller('${s.id}')">✓ قبول</button>`;
       actions += `<button class="btn btn-danger" onclick="rejectSeller('${s.id}')">✗ رفض</button>`;
     } else if (s.status === 'active') {
-      actions += `<button class="btn btn-danger" style="font-size:12px" onclick="rejectSeller('${s.id}')">🚫 تعليق</button>`;
+      actions += `<button class="btn btn-danger" style="font-size:12px" onclick="rejectSeller('${s.id}')">تعليق</button>`;
     } else if (s.status === 'rejected') {
       actions += `<button class="btn btn-success" onclick="approveSeller('${s.id}')">↩ إعادة قبول</button>`;
     }
     actions += `<button class="btn btn-ghost" style="color:var(--danger)" onclick="askDelete('${s.id}', '${escapeHtml(s.name)}')">🗑️</button>`;
 
-    // بناء خلية الاشتراك
-    const now = Math.floor(Date.now() / 1000);
-    let subInfo = '<span class="sub-info">لا يوجد اشتراك</span>';
-    let subInputVal = '';
+    // الاشتراك: كم باقي + تزويد الأيام في نفس السطر
+    let left = '<span class="days-left none">بدون اشتراك</span>';
     if (s.subscription_expires_at) {
-      const daysLeft = Math.ceil((s.subscription_expires_at - now) / 86400);
-      subInputVal = new Date(s.subscription_expires_at * 1000).toISOString().split('T')[0];
-      if (daysLeft <= 0) {
-        subInfo = `<span class="sub-info expired">منتهي منذ ${Math.abs(daysLeft)} يوم</span>`;
-      } else if (daysLeft <= 7) {
-        subInfo = `<span class="sub-info expiring">ينتهي خلال ${daysLeft} أيام</span>`;
-      } else {
-        subInfo = `<span class="sub-info ok">متبقي ${daysLeft} يوم</span>`;
-      }
+      const d = Math.ceil((s.subscription_expires_at - now) / 86400);
+      if (d <= 0) left = `<span class="days-left expired">منتهي</span>`;
+      else if (d <= 7) left = `<span class="days-left expiring">باقي ${d} ${d === 1 ? 'يوم' : 'أيام'}</span>`;
+      else left = `<span class="days-left ok">باقي ${d} يوم</span>`;
     }
-    const isFreeTrialActive = s.subscription_expires_at && !s.paid_subscription;
     const subCell = `
-      <button class="btn-free-trial" onclick="setFreeTrial('${s.id}')">🎁 تجربة مجانية (7 أيام)</button>
-      ${subInfo}`;
+      <div class="sub-line">
+        ${left}
+        <input type="number" class="days-input" min="1" max="3650" placeholder="أيام" inputmode="numeric"
+               onkeydown="if(event.key==='Enter')addDays('${s.id}', this.nextElementSibling)">
+        <button class="btn-sub" onclick="addDays('${s.id}', this)">تزويد الأيام</button>
+      </div>`;
 
-    // ── خلية الباقة ──
     const currentPlan = s.plan_type || 'plan2';
-    const planSelectId = `plan-sel-${s.id}`;
-    const planLabels = { plan1: 'باقة 1 — تطبيق واحد', plan2: 'باقة 2 — غير محدود', plan3: 'باقة 3 — كل الميزات' };
-    const planBadgeClass = { plan1: 'plan-badge plan1', plan2: 'plan-badge plan2', plan3: 'plan-badge plan3' };
     const planCell = `
-      <div class="sub-row">
-        <select id="${planSelectId}" class="plan-select">
-          <option value="plan1" ${currentPlan==='plan1'?'selected':''}>باقة 1 — تطبيق واحد</option>
-          <option value="plan2" ${currentPlan==='plan2'?'selected':''}>باقة 2 — غير محدود</option>
-          <option value="plan3" ${currentPlan==='plan3'?'selected':''}>باقة 3 — كل الميزات</option>
-        </select>
-        <button class="btn-sub" onclick="setPlan('${s.id}', '${planSelectId}')">تفعيل</button>
-      </div>
-      <span class="${planBadgeClass[currentPlan]}">${planLabels[currentPlan]}</span>`;
+      <select class="plan-select" onchange="setPlan('${s.id}', this)">
+        <option value="plan1" ${currentPlan==='plan1'?'selected':''}>باقة 1 — تطبيق واحد</option>
+        <option value="plan2" ${currentPlan==='plan2'?'selected':''}>باقة 2 — غير محدود</option>
+        <option value="plan3" ${currentPlan==='plan3'?'selected':''}>باقة 3 — كل الميزات</option>
+      </select>`;
 
     return `<tr>
-      <td data-label="الاسم"><strong>${escapeHtml(s.name)}</strong></td>
-      <td data-label="البريد الإلكتروني" dir="ltr" style="font-size:13px">${escapeHtml(s.email)}</td>
-      <td data-label="واتساب">${wa}</td>
+      <td data-label="المتجر"><strong>${escapeHtml(s.name)}</strong><div class="mail-sub" dir="ltr">${escapeHtml(s.email)}</div></td>
       <td data-label="الحالة"><span class="status-badge ${['pending','active','rejected'].includes(s.status) ? s.status : 'unknown'}">${statusLabel}</span></td>
-      <td data-label="تاريخ التسجيل" class="date-cell">${formatDate(s.created_at)}</td>
       <td data-label="الاشتراك">${subCell}</td>
       <td data-label="الباقة">${planCell}</td>
       <td data-label="الإجراءات"><div class="actions-cell">${actions}</div></td>
@@ -1005,11 +1000,8 @@ function renderTable(tab, sellers) {
       <table>
         <thead>
           <tr>
-            <th>الاسم</th>
-            <th>البريد الإلكتروني</th>
-            <th>واتساب</th>
+            <th>المتجر</th>
             <th>الحالة</th>
-            <th>تاريخ التسجيل</th>
             <th>الاشتراك</th>
             <th>الباقة</th>
             <th>الإجراءات</th>
@@ -1017,37 +1009,7 @@ function renderTable(tab, sellers) {
         </thead>
         <tbody>${rows}</tbody>
       </table>
-    </div>
-    ${tab === 'active' ? renderFreeTrials(allSellers) : ''}`;
-}
-
-function renderFreeTrials(sellers) {
-  const now = Math.floor(Date.now() / 1000);
-  const trialThreshold = 7 * 86400; // sellers with sub <= 7 days = likely free trial
-  const trials = sellers.filter(s => {
-    if (!s.subscription_expires_at) return false;
-    const daysLeft = (s.subscription_expires_at - now) / 86400;
-    return daysLeft > 0 && daysLeft <= 7;
-  });
-  if (trials.length === 0) return '';
-  const cards = trials.map(s => {
-    const daysLeft = Math.ceil((s.subscription_expires_at - now) / 86400);
-    const phone = (s.phone || '').replace(/\D/g, '');
-    const waLink = phone ? `https://wa.me/${phone}?text=${encodeURIComponent('السلام عليكم، هل تودّ الاستمرار مع Mr10x بعد انتهاء التجربة المجانية؟ 🎁')}` : '';
-    return `
-    <div class="trial-card">
-      <div class="trial-info">
-        <span class="trial-name">${escapeHtml(s.name)}</span>
-        <span class="trial-days">ينتهي خلال ${daysLeft} ${daysLeft === 1 ? 'يوم' : 'أيام'} · ${s.email}</span>
-      </div>
-      ${waLink ? `<a class="trial-wa" href="${waLink}" target="_blank">📱 واتساب</a>` : `<span style="color:var(--muted);font-size:12px">لا يوجد رقم</span>`}
     </div>`;
-  }).join('');
-  return `
-  <div class="free-trials-section">
-    <h3>🎁 تجارب مجانية نشطة <span class="badge">${trials.length}</span></h3>
-    ${cards}
-  </div>`;
 }
 
 // ── Tabs ──
@@ -1059,24 +1021,26 @@ function switchTab(name, el) {
   document.getElementById(`tab-${name}`).classList.add('active');
 }
 
-// ── تجربة مجانية 7 أيام ──
-async function setFreeTrial(id) {
-  const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0];
+// ── تزويد الأيام ──
+async function addDays(id, btn) {
+  const input = btn.previousElementSibling;
+  const days = parseInt(input.value, 10);
+  if (!days) { toast('اكتب عدد الأيام أول'); input.focus(); return; }
+  btn.disabled = true;
   try {
-    const r = await fetch(`${API}/api/admin/sellers/${id}/subscription`, {
+    const r = await fetch(`${API}/api/admin/sellers/${id}/add-days`, {
       method: 'PATCH',
       headers: { 'Authorization': `AdminSession ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expires_at: expiresAt })
+      body: JSON.stringify({ days })
     });
-    if (!r.ok) throw new Error();
-    toast(`🎁 تم تفعيل التجربة المجانية — تنتهي ${expiresAt}`);
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || '');
+    toast(`✅ تمت إضافة ${days} يوم — الباقي الآن ${d.days_left} يوم`);
     await loadSellers();
-  } catch(e) { toast('حدث خطأ أثناء تفعيل التجربة المجانية'); }
+  } catch(e) { toast(e.message || 'حدث خطأ أثناء تزويد الأيام'); btn.disabled = false; }
 }
 
-async function setPlan(id, selectId) {
-  const sel = document.getElementById(selectId);
-  if (!sel) return;
+async function setPlan(id, sel) {
   const plan_type = sel.value;
   const planNames = { plan1: 'باقة 1 (تطبيق واحد)', plan2: 'باقة 2 (غير محدود)', plan3: 'باقة 3 (كل الميزات)' };
   try {

@@ -109,6 +109,7 @@ async function authRejection() {
     ['17', 'GET /api/slots no token', 'GET', '/api/slots', null, s => s === 401],
     ['18', 'GET /api/admin/sellers no token', 'GET', '/api/admin/sellers', null, s => s === 401],
     ['18b', 'GET /api/admin/stats no token', 'GET', '/api/admin/stats', null, s => s === 401],
+    ['18d', 'PATCH /api/admin/sellers/x/add-days no token', 'PATCH', '/api/admin/sellers/x/add-days', { days: 1 }, s => s === 401],
     ['18c', 'GET /api/auth/gmail/start no token', 'GET', '/api/auth/gmail/start', null, s => s === 401],
   ];
   for (const [id, name, m, p, b, pred] of checks) {
