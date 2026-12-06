@@ -974,17 +974,16 @@ function renderTable(tab, sellers) {
 
     // ── خلية الباقة ──
     const currentPlan = s.plan_type || 'plan2';
-    const planSelectId = `plan-sel-${s.id}`;
     const planLabels = { plan1: 'باقة 1 — تطبيق واحد', plan2: 'باقة 2 — غير محدود', plan3: 'باقة 3 — كل الميزات' };
     const planBadgeClass = { plan1: 'plan-badge plan1', plan2: 'plan-badge plan2', plan3: 'plan-badge plan3' };
     const planCell = `
       <div class="sub-row">
-        <select id="${planSelectId}" class="plan-select">
+        <select class="plan-select">
           <option value="plan1" ${currentPlan==='plan1'?'selected':''}>باقة 1 — تطبيق واحد</option>
           <option value="plan2" ${currentPlan==='plan2'?'selected':''}>باقة 2 — غير محدود</option>
           <option value="plan3" ${currentPlan==='plan3'?'selected':''}>باقة 3 — كل الميزات</option>
         </select>
-        <button class="btn-sub" onclick="setPlan('${s.id}', '${planSelectId}')">تفعيل</button>
+        <button class="btn-sub" onclick="setPlan('${s.id}', this)">تفعيل</button>
       </div>
       <span class="${planBadgeClass[currentPlan]}">${planLabels[currentPlan]}</span>`;
 
@@ -1074,8 +1073,9 @@ async function setFreeTrial(id) {
   } catch(e) { toast('حدث خطأ أثناء تفعيل التجربة المجانية'); }
 }
 
-async function setPlan(id, selectId) {
-  const sel = document.getElementById(selectId);
+async function setPlan(id, btn) {
+  // the same row is rendered in several tabs, so ids repeat: read the select that sits next to the clicked button
+  const sel = btn && btn.parentElement ? btn.parentElement.querySelector('select') : null;
   if (!sel) return;
   const plan_type = sel.value;
   const planNames = { plan1: 'باقة 1 (تطبيق واحد)', plan2: 'باقة 2 (غير محدود)', plan3: 'باقة 3 (كل الميزات)' };
