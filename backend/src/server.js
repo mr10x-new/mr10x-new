@@ -22,6 +22,30 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // ─── CORS ─────────────────────────────────────────────────────────────────────
 const CORS_ORIGIN = process.env.CORS_ORIGIN;
 const app = express();
+
+// ─── C-02: async-safe routing ─────────────────────────────────────────────────
+// Express 4 does not catch rejected promises from async handlers; an unhandled
+// rejection would kill the process. Every route registered through app.<verb>()
+// is wrapped so thrown/rejected errors reach the error middleware instead.
+function wrapAsync(h) {
+  if (typeof h !== 'function' || h.length === 4) return h; // leave error handlers alone
+  return function wrapped(req, res, next) {
+    try {
+      const out = h(req, res, next);
+      if (out && typeof out.catch === 'function') out.catch(next);
+    } catch (e) { next(e); }
+  };
+}
+for (const verb of ['get', 'post', 'put', 'patch', 'delete']) {
+  const orig = app[verb].bind(app);
+  app[verb] = (path, ...handlers) => orig(path, ...handlers.map(wrapAsync));
+}
+
+// Input helpers: user-supplied values must be strings of bounded length.
+// Anything else (arrays, objects, numbers) becomes '' so it fails validation
+// instead of throwing deep inside a handler.
+const str = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
+const strOpt = (v, max = 200) => (v === undefined ? undefined : str(v, max));
 // N-02: trust the first hop proxy so req.ip gives the real client IP
 // (prevents X-Forwarded-For spoofing on Railway / reverse proxies)
 app.set('trust proxy', 1);
@@ -220,8 +244,8 @@ app.post('/api/admin/login', (req, res) => {
   if (!rateLimit(`admin-login:${ip}`, 5, 15 * 60_000)) {
     return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
   }
-  const { password } = req.body || {};
-  if (!safeCompare(password || '', ADMIN_PASS))
+  const password = str(req.body?.password, 512);
+  if (!safeCompare(password, ADMIN_PASS))
     return res.status(401).json({ error: 'Invalid password' });
   const token = createAdminSession();
   res.json({ token, expiresIn: 8 * 3600 });
@@ -365,7 +389,9 @@ async function sendVerificationEmail(toEmail, toName, code) {
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 // POST /api/register — إرسال كود التحقق على الإيميل
 app.post('/api/register', async (req, res) => {
-  const { name, email, password, phone, plan_type } = req.body || {};
+  const b = req.body || {};
+  const name = str(b.name, 60).trim(), email = str(b.email, 254).trim(), password = str(b.password, 256);
+  const phone = str(b.phone, 32), plan_type = str(b.plan_type, 16);
   if (!name || !email || !password) return res.status(400).json({ error: 'عبّ جميع الخانات المطلوبة' });
   // N-07: enforce minimum password length consistently (matches /api/reset-password)
   if (password.length < 6) return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' });
@@ -406,7 +432,7 @@ app.post('/api/register', async (req, res) => {
 
 // POST /api/verify-email — تأكيد الكود وإنشاء الحساب
 app.post('/api/verify-email', (req, res) => {
-  const { verifyId, code } = req.body || {};
+  const verifyId = str(req.body?.verifyId, 64), code = str(req.body?.code, 16);
   if (!verifyId || !code) return res.status(400).json({ error: 'Missing fields' });
 
   // X-03: rate limit — 10 attempts per 15 minutes per IP to prevent OTP brute-force
@@ -532,7 +558,7 @@ app.post('/api/verify-email', (req, res) => {
 
 // POST /api/resend-verify — resend the verification code for a pending signup
 app.post('/api/resend-verify', async (req, res) => {
-  const { verifyId } = req.body || {};
+  const verifyId = str(req.body?.verifyId, 64);
   if (!verifyId) return res.status(400).json({ error: 'Missing verifyId' });
   // rate limit — 5 resends per 15 minutes per IP
   const ip = req.ip;
@@ -565,8 +591,9 @@ app.post('/api/login', (req, res) => {
     return res.status(429).json({ error: 'محاولات دخول كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
   }
 
-  const { email, password } = req.body || {};
-  const seller = db.prepare('SELECT * FROM sellers WHERE email = ?').get(String(email).toLowerCase());
+  const email = str(req.body?.email, 254), password = str(req.body?.password, 256);
+  if (!email || !password) return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
+  const seller = db.prepare('SELECT * FROM sellers WHERE email = ?').get(email.toLowerCase());
 
   if (!seller) return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
 
@@ -612,7 +639,7 @@ app.post('/api/login', (req, res) => {
 
 // POST /api/forgot-password — طلب إعادة تعيين كلمة المرور (F-11, F-13)
 app.post('/api/forgot-password', async (req, res) => {
-  const { email } = req.body || {};
+  const email = str(req.body?.email, 254);
   if (!email) return res.status(400).json({ error: 'أدخل البريد الإلكتروني' });
 
   // F-13: rate limit by IP — 5 requests per 10 minutes
@@ -622,7 +649,7 @@ app.post('/api/forgot-password', async (req, res) => {
     return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
   }
 
-  const seller = db.prepare('SELECT * FROM sellers WHERE email = ?').get(String(email).toLowerCase());
+  const seller = db.prepare('SELECT * FROM sellers WHERE email = ?').get(email.toLowerCase());
   // F-11: always return ok; never log email not-found
   if (!seller) return res.json({ ok: true });
 
@@ -667,7 +694,7 @@ app.post('/api/forgot-password', async (req, res) => {
 
 // POST /api/reset-password — تعيين كلمة مرور جديدة (F-05: salt-aware)
 app.post('/api/reset-password', (req, res) => {
-  const { token, password } = req.body || {};
+  const token = str(req.body?.token, 128), password = str(req.body?.password, 256);
   if (!token || !password) return res.status(400).json({ error: 'Missing fields' });
   if (password.length < 6) return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' });
 
@@ -739,7 +766,7 @@ app.delete('/api/admin/sellers/:id', adminMiddleware, (req, res) => {
 });
 
 app.patch('/api/admin/sellers/:id/subscription', adminMiddleware, (req, res) => {
-  const { expires_at } = req.body || {};
+  const expires_at = str(req.body?.expires_at, 64);
   let ts = null;
   if (expires_at) {
     const parsed = new Date(expires_at).getTime();
@@ -767,7 +794,7 @@ app.patch('/api/admin/sellers/:id/add-days', adminMiddleware, (req, res) => {
 });
 
 app.patch('/api/admin/sellers/:id/plan', adminMiddleware, (req, res) => {
-  const { plan_type } = req.body || {};
+  const plan_type = str(req.body?.plan_type, 16);
   if (!['plan1', 'plan2', 'plan3'].includes(plan_type))
     return res.status(400).json({ error: 'plan_type يجب أن يكون plan1 أو plan2 أو plan3' });
   db.prepare('UPDATE sellers SET plan_type = ? WHERE id = ?').run(plan_type, req.params.id);
@@ -827,7 +854,7 @@ app.get('/api/admin/stats', adminMiddleware, (req, res) => {
 // Returns JSON { url } so the frontend JS can do window.location.href = url
 app.get('/api/auth/gmail/start', authMiddleware, (req, res) => {
   if (!gmailEnabled()) return res.status(503).json({ error: 'Gmail OAuth not configured' });
-  const { mailbox_id } = req.query;
+  const mailbox_id = str(req.query.mailbox_id, 64);
   if (!mailbox_id) return res.status(400).json({ error: 'mailbox_id required' });
 
   const mailbox = db.prepare('SELECT id FROM mailboxes WHERE id = ? AND seller_id = ?')
@@ -841,7 +868,7 @@ app.get('/api/auth/gmail/start', authMiddleware, (req, res) => {
 // OAuth callback — from Google, no Bearer auth
 app.get('/api/auth/gmail/callback', async (req, res) => {
   if (!gmailEnabled()) return res.status(503).send('Gmail OAuth not configured');
-  const { code, state, error } = req.query;
+  const code = str(req.query.code, 2048), state = str(req.query.state, 2048), error = str(req.query.error, 200);
 
   if (error) {
     return res.redirect(`/index.html?gmail_error=${encodeURIComponent(error)}`);
@@ -898,7 +925,7 @@ app.get('/api/auth/gmail/callback', async (req, res) => {
 // ─── Outlook (Microsoft OAuth) ────────────────────────────────────────────────
 app.get('/api/auth/outlook/start', authMiddleware, (req, res) => {
   if (!outlookEnabled()) return res.status(503).json({ error: 'outlook_not_configured' });
-  const mailbox = db.prepare('SELECT id, email FROM mailboxes WHERE id = ? AND seller_id = ?').get(req.query.mailbox_id || '', req.seller.id);
+  const mailbox = db.prepare('SELECT id, email FROM mailboxes WHERE id = ? AND seller_id = ?').get(str(req.query.mailbox_id, 64), req.seller.id);
   if (!mailbox) return res.status(404).json({ error: 'not_found' });
   res.json({ url: getOutlookAuthUrl(makeOAuthState(mailbox.id, req.seller.id), mailbox.email) });
 });
@@ -906,7 +933,7 @@ app.get('/api/auth/outlook/start', authMiddleware, (req, res) => {
 app.get('/api/auth/outlook/callback', async (req, res) => {
   const fail = (m) => res.redirect('/index.html?outlook_error=' + encodeURIComponent(m));
   if (!outlookEnabled()) return fail('الخدمة غير مفعّلة');
-  const { code, state, error } = req.query;
+  const code = str(req.query.code, 2048), state = str(req.query.state, 2048), error = str(req.query.error, 200);
   if (error) return fail(error === 'access_denied' ? 'ألغيت الموافقة' : 'رفضت مايكروسوفت الطلب');
   const parsed = code && state ? parseOAuthState(String(state)) : null;
   if (!parsed) return fail('انتهت صلاحية الطلب، حاول مرة أخرى');
@@ -967,8 +994,8 @@ app.get('/api/mailboxes', authMiddleware, (req, res) => {
 
 // إضافة صندوق جديد — webhook فقط، لا كلمة مرور
 app.post('/api/mailboxes', authMiddleware, (req, res) => {
-  const { email, label } = req.body || {};
-  if (!email) return res.status(400).json({ error: 'البريد الإلكتروني مطلوب' });
+  const email = str(req.body?.email, 254).trim(), label = str(req.body?.label, 100);
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'البريد الإلكتروني مطلوب' });
   const provider = req.body?.provider === 'outlook' ? 'outlook' : req.body?.provider === 'gmail' ? 'gmail' : null;
   const mailboxCount = db.prepare('SELECT COUNT(*) as cnt FROM mailboxes WHERE seller_id = ?').get(req.seller.id);
   if (mailboxCount.cnt >= 500) return res.status(400).json({ error: 'تعذّر إضافة صندوق البريد، يرجى التواصل مع الدعم.' });
@@ -1034,18 +1061,18 @@ app.post('/api/inbound/:token', (req, res) => {
 
   if (ct.includes('application/json')) {
     // بعض الخدمات ترسل JSON: { subject, text, html, body, plain, ... }
-    const p = req.body || {};
-    subject = String(p.subject || p.Subject || '');
-    body = String(p.text || p.plain || p.body || p.html || '');
+    const p = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    subject = str(p.subject || p.Subject, 500);
+    body = str(p.text || p.plain || p.body || p.html, 60_000);
   } else {
     // plain text / form-encoded / raw
-    body = String(req.body?.text || req.body?.body || '');
-    subject = String(req.body?.subject || '');
+    body = str(req.body?.text || req.body?.body, 60_000);
+    subject = str(req.body?.subject, 500);
   }
 
   // إذا body فارغ ولكن المحتوى الخام موجود (content-type: text/plain)
   if (!body && typeof req.body === 'string') {
-    body = req.body;
+    body = req.body.slice(0, 60_000);
   }
 
   const code = extractCode(subject, body);
@@ -1071,7 +1098,7 @@ app.post('/api/inbound/:token', (req, res) => {
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(
       randomUUID(), slot.id, code,
-      String(req.body?.from || req.body?.sender || '').toLowerCase().slice(0, 200),
+      str(req.body?.from || req.body?.sender, 200).toLowerCase(),
       subject.slice(0, 200),
       receivedTs,
       receivedTs + 10 * 60 // ينتهي بعد 10 دقائق
@@ -1102,7 +1129,9 @@ app.get('/api/slots', authMiddleware, (req, res) => {
 });
 
 app.post('/api/slots', authMiddleware, (req, res) => {
-  const { mailbox_id, label, count = 1, account_email = '', account_password = '' } = req.body || {};
+  const b = req.body || {};
+  const mailbox_id = str(b.mailbox_id, 64), label = str(b.label, 100), account_email = str(b.account_email, 254), account_password = str(b.account_password, 256);
+  const count = Number.isFinite(Number(b.count)) ? Number(b.count) : 1;
   if (!mailbox_id || !label) return res.status(400).json({ error: 'mailbox_id and label required' });
   const mailbox = db.prepare('SELECT id FROM mailboxes WHERE id = ? AND seller_id = ?').get(mailbox_id, req.seller.id);
   if (!mailbox) return res.status(404).json({ error: 'Mailbox not found' });
@@ -1144,7 +1173,8 @@ app.post('/api/slots', authMiddleware, (req, res) => {
 });
 
 app.patch('/api/slots/:id', authMiddleware, (req, res) => {
-  const { account_email, account_password, label } = req.body || {};
+  const b = req.body || {};
+  const account_email = strOpt(b.account_email, 254), account_password = strOpt(b.account_password, 256), label = strOpt(b.label, 100);
   const slot = db.prepare('SELECT id FROM slots WHERE id = ? AND seller_id = ?').get(req.params.id, req.seller.id);
   if (!slot) return res.status(404).json({ error: 'Slot not found' });
   if (account_email !== undefined)
@@ -1313,6 +1343,26 @@ app.post('/api/pay/tap-webhook', async (req, res) => {
   }
   // Always return 200 so Tap stops retrying
   res.json({ received: true });
+});
+
+// ─── C-02 / H-05: last-resort error handling ───────────────────────────────────
+// Body-parser errors (malformed JSON, oversized payload) carry a 4xx status; anything
+// else is an internal error. The client only ever sees a generic JSON message —
+// no stack traces, no file paths.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  const status = Number.isInteger(err?.status || err?.statusCode) ? (err.status || err.statusCode) : 500;
+  if (status >= 500) console.error(`[ERROR] ${req.method} ${req.path}:`, err?.stack || err);
+  if (res.headersSent) return;
+  res.status(status).json({ error: status >= 500 ? 'internal' : (err?.type || 'bad_request') });
+});
+
+// Log and keep running: a single bad request must never take the service down.
+process.on('unhandledRejection', (reason) => {
+  console.error('[unhandledRejection]', reason?.stack || reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[uncaughtException]', err?.stack || err);
 });
 
 if (START_SERVER) {
