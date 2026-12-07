@@ -216,7 +216,7 @@ async function pollOne(db, mailbox) {
   }
 }
 
-/** Called every 60s. Reads every mailbox connected with an app password. */
+/** Called every 30s (server.js). Reads every mailbox connected with an app password. */
 export async function pollImapMailboxes(db) {
   if (polling) return; // previous round still running
   polling = true;

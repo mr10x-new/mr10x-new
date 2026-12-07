@@ -17,16 +17,19 @@
 - backend/src/server.js: API الرئيسي (Express)
 - backend/src/db.js: مخطط SQLite ومسار الملف
 - backend/src/imap.js, gmail.js, outlook.js: ربط صناديق البريد
-- backend/src/poller.js: الاستطلاع الدوري كل 15 ثانية
+- backend/src/poller.js: stub قديم (لا يعمل)؛ الاستطلاع الفعلي في imap.js (كل 30 ث)، outlook.js (كل 10 ث)، gmail.js (كل 60 ث)
+- backend/src/codes.js: تخزين الأكواد المشترك لكل المصادر (منع التكرار، تصفير المحاولات عند كود جديد فقط)
 - backend/src/extract.js: استخراج الأكواد بالتعبيرات النمطية
 - backend/src/crypto-utils.js: تشفير بيانات الاتصال بالبريد
-- frontend/: لوحة المتجر (index/dashboard/admin)، صفحة الزبون (code.html)، صفحات المنتجات وسياسات الموقع
+- frontend/: لوحة المتجر (index.html + app.js)، لوحة الأدمن (admin.html)، صفحة الزبون (code.html)، صفحات المنتجات وسياسات الموقع
 - qa/: سكربت التدقيق اليومي (qa-audit.js)
 - .github/workflows/security.yml: فحص الثغرات والأسرار
 
 ## الأوامر
-- تثبيت: cd backend && npm install
-- تشغيل محلي: cd backend && cp .env.example .env && npm run dev
+- تثبيت: cd backend && npm ci
+- تشغيل محلي: cp .env.example backend/.env (عبّ القيم) ثم cd backend && npm run dev
+- الاختبارات: cd backend && npm test (node:test، قاعدة بيانات مؤقتة، بدون شبكة)
+- التحليل الثابت: cd backend && npm run lint
 - الإنتاج: Railway يبني من backend/Dockerfile تلقائياً عند push على main
 
 ## قواعد العمل
@@ -34,6 +37,7 @@
 - لا تكتب أسرار أو قيم متغيرات بيئة أو كلمات مرور في الكود أو في أي ملف يُرفع.
 - لا تغيّر إعدادات Railway (المتغيرات، الـVolume، النطاقات) ولا تنفذ accept-deploy أو أي عملية حذف بدون طلب صريح.
 - لا تلمس منطق التشفير (crypto-utils.js) ولا مفتاح IMAP_ENCRYPT_KEY إلا بتوجيه مني.
-- بعد أي تعديل على الباكند، شغّل npm audit وأخبرني بالنتيجة.
+- بعد أي تعديل على الباكند، شغّل npm audit وnpm test وnpm run lint وأخبرني بالنتيجة.
+- لكل إصلاح أمني اختبار في backend/test يثبت الإصلاح.
 - إذا كان في شي غير واضح، اسألني ولا تفترض.
 - صفحة /api/code/:token عامة، فأي تعديل عليها يتطلب مراجعة أمنية خاصة.

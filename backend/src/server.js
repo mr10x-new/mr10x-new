@@ -1356,9 +1356,10 @@ const START_SERVER = process.env.MR10X_NO_LISTEN !== '1';
 if (START_SERVER) pollAll();
 
 if (START_SERVER) {
-  // IMAP (app password) polling — كل 5 ثواني
+  // IMAP (app password) polling — كل 30 ثانية (L-05: 5s opened a new TLS session per
+  // mailbox every 5s and risks "too many simultaneous connections" bans from providers)
   setTimeout(() => pollImapMailboxes(db), 5_000);
-  setInterval(() => pollImapMailboxes(db), 5_000);
+  setInterval(() => pollImapMailboxes(db), 30_000);
 
   // Outlook (Microsoft Graph) polling — كل 10 ثواني
   if (outlookEnabled()) {
