@@ -102,10 +102,10 @@ async function pollOne(db, mb) {
       found += storeCodeForMailbox(db, mb.id, { code, from, subject, receivedAt: msgTs, now });
     }
     db.prepare(`UPDATE mailboxes SET ms_last_sync_ts = ?, last_sync = ?, status = 'active', last_error = NULL WHERE id = ?`).run(now, now, mb.id);
-    if (found) console.log(`[Outlook] ${found} new code(s) <- ${mb.email}`);
+    if (found) console.log(`[Outlook] ${found} new code(s) for mailbox ${mb.id}`);
   } catch (err) {
     const revoked = err.code === 'invalid_grant';
-    console.error(`[Outlook] poll error for ${mb.email}:`, String(err.message || err).slice(0, 120));
+    console.error(`[Outlook] poll error for mailbox ${mb.id}:`, String(err.message || err).slice(0, 120));
     db.prepare(`UPDATE mailboxes SET last_error = ?, status = 'error' WHERE id = ?`)
       .run(revoked ? 'انتهى ربط Outlook. أعد الربط من جديد.' : 'تعذّر الاتصال بـ Outlook مؤقتاً.', mb.id);
   }

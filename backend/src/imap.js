@@ -209,9 +209,9 @@ async function pollOne(db, mailbox) {
       codesFound += storeCodeForMailbox(db, mailbox.id, { code, from: msg.from, subject: msg.subject, receivedAt: msg.internalDate, now });
     }
     db.prepare(`UPDATE mailboxes SET last_sync = ?, status = 'active', last_error = NULL WHERE id = ?`).run(now, mailbox.id);
-    if (codesFound) console.log(`[IMAP] ${codesFound} new code(s) <- ${mailbox.email}`);
+    if (codesFound) console.log(`[IMAP] ${codesFound} new code(s) for mailbox ${mailbox.id}`);
   } catch (err) {
-    console.error(`[IMAP] poll error for ${mailbox.email}:`, String(err?.message || err).slice(0, 120));
+    console.error(`[IMAP] poll error for mailbox ${mailbox.id}:`, String(err?.message || err).slice(0, 120));
     db.prepare(`UPDATE mailboxes SET last_error = ?, status = 'error' WHERE id = ?`).run(friendlyImapError(err).slice(0, 200), mailbox.id);
   }
 }

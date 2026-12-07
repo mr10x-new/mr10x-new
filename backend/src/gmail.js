@@ -144,7 +144,7 @@ export async function ensureFreshToken(db, mailbox) {
     `).run(data.access_token, expiry, mailbox.id);
     return data.access_token;
   } catch (err) {
-    console.error(`[Gmail] token refresh failed for ${mailbox.email}:`, err.message);
+    console.error(`[Gmail] token refresh failed for mailbox ${mailbox.id}:`, err.message);
     db.prepare(`UPDATE mailboxes SET last_error = ?, status = 'error' WHERE id = ?`)
       .run('Gmail auth error — please reconnect', mailbox.id);
     return null;
@@ -282,10 +282,10 @@ export async function pollGmailMailboxes(db) {
         WHERE id = ?
       `).run(now, now, mailbox.id);
 
-      if (codesFound) console.log(`[Gmail] 🔑 ${codesFound} أكواد جديدة ← ${mailbox.email}`);
+      if (codesFound) console.log(`[Gmail] ${codesFound} new code(s) for mailbox ${mailbox.id}`);
 
     } catch (err) {
-      console.error(`[Gmail] poll error for ${mailbox.email}:`, err.message);
+      console.error(`[Gmail] poll error for mailbox ${mailbox.id}:`, err.message);
       db.prepare(`UPDATE mailboxes SET last_error = ?, status = 'error' WHERE id = ?`)
         .run(err.message.slice(0, 200), mailbox.id);
     }

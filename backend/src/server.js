@@ -1138,7 +1138,7 @@ app.post('/api/inbound/:token', (req, res) => {
   const code = extractCode(subject, body);
 
   if (!code) {
-    console.log(`[Webhook] لا كود في إيميل لصندوق ${mailbox.email}`);
+    console.log(`[Webhook] no code found in message for mailbox ${mailbox.id}`);
     return res.json({ ok: true, extracted: false });
   }
 
