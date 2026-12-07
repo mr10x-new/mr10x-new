@@ -171,11 +171,41 @@ setInterval(() => {
 }, 5 * 60_000).unref();
 
 // ─── Auth middleware (F-03: use api_token, F-07: subscription check) ──────────
+// H-02: seller sessions (30 days, sliding) — see db.js `sessions`
+const SESSION_TTL_SEC = 30 * 86400;
+const SESSION_RENEW_BELOW_SEC = 15 * 86400; // extend when less than this remains
+
+function createSellerSession(sellerId) {
+  const token = randomBytes(32).toString('hex');
+  const now = Math.floor(Date.now() / 1000);
+  db.prepare('INSERT INTO sessions (token, seller_id, created_at, expires_at, last_used) VALUES (?, ?, ?, ?, ?)')
+    .run(token, sellerId, now, now + SESSION_TTL_SEC, now);
+  return token;
+}
+function revokeAllSessions(sellerId) {
+  db.prepare('DELETE FROM sessions WHERE seller_id = ?').run(sellerId);
+}
+setInterval(() => {
+  try { db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Math.floor(Date.now() / 1000)); } catch {}
+}, 60 * 60_000).unref();
+
 function authMiddleware(req, res, next) {
-  const token = req.headers.authorization?.replace('Bearer ', '');
-  if (!token) return res.status(401).json({ error: 'Unauthorized' });
-  const seller = db.prepare('SELECT * FROM sellers WHERE api_token = ?').get(token);
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!/^[a-f0-9]{64}$/.test(token)) return res.status(401).json({ error: 'Unauthorized' });
+  const now = Math.floor(Date.now() / 1000);
+  const seller = db.prepare(`
+    SELECT s.*, sess.expires_at AS _sess_expires FROM sessions sess
+    JOIN sellers s ON s.id = sess.seller_id
+    WHERE sess.token = ? AND sess.expires_at > ?`).get(token, now);
   if (!seller) return res.status(401).json({ error: 'انتهت الجلسة، سجّل الدخول من جديد' });
+  if (seller._sess_expires - now < SESSION_RENEW_BELOW_SEC) {
+    db.prepare('UPDATE sessions SET expires_at = ?, last_used = ? WHERE token = ?').run(now + SESSION_TTL_SEC, now, token);
+  } else {
+    db.prepare('UPDATE sessions SET last_used = ? WHERE token = ?').run(now, token);
+  }
+  delete seller._sess_expires;
+  req.sessionToken = token;
   if (seller.status === 'pending')  return res.status(403).json({ error: 'pending' });
   if (seller.status === 'rejected') return res.status(403).json({ error: 'rejected' });
   // F-07: enforce subscription expiry
@@ -562,8 +592,8 @@ app.post('/api/verify-email', (req, res) => {
     `
   }).catch(err => console.error('Welcome email failed:', err));
 
-  // Return the session token so the dashboard works right after verification
-  res.json({ token: apiToken, name: record.name });
+  // Return a session token so the dashboard works right after verification
+  res.json({ token: createSellerSession(sellerId), name: record.name });
 });
 
 // POST /api/resend-verify — resend the verification code for a pending signup
@@ -638,9 +668,9 @@ app.post('/api/login', (req, res) => {
     db.prepare('UPDATE sellers SET password = ?, salt = ? WHERE id = ?').run(newHash, newSalt, seller.id);
   }
 
-  // F-03: return api_token not seller.id
+  // H-02: a fresh session per login (expires in 30 days, renewed on use)
   res.json({
-    token: seller.api_token,
+    token: createSellerSession(seller.id),
     name: seller.name,
     subscription_expires_at: seller.subscription_expires_at || null,
     plan_type: seller.plan_type || 'plan2'
@@ -721,7 +751,16 @@ app.post('/api/reset-password', (req, res) => {
     .run(newHash, newSalt, record.email);
   db.prepare('UPDATE password_resets SET used = 1 WHERE token = ?')
     .run(tokenHash);
+  // H-02: a password reset ends every existing session for the account
+  const owner = db.prepare('SELECT id FROM sellers WHERE email = ?').get(record.email);
+  if (owner) revokeAllSessions(owner.id);
 
+  res.json({ ok: true });
+});
+
+// POST /api/logout — end the current session (H-02)
+app.post('/api/logout', authMiddleware, (req, res) => {
+  db.prepare('DELETE FROM sessions WHERE token = ?').run(req.sessionToken);
   res.json({ ok: true });
 });
 

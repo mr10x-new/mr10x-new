@@ -125,6 +125,18 @@ for (const s of sellersWithoutToken) {
   fillToken.run(randomUUID(), s.id);
 }
 
+// H-02: seller sessions — random 32-byte tokens with an expiry, replacing the
+// permanent api_token as the bearer credential. Deleting a seller cascades.
+db.exec(`CREATE TABLE IF NOT EXISTS sessions (
+  token      TEXT PRIMARY KEY,
+  seller_id  TEXT NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  last_used  INTEGER NOT NULL
+)`);
+migrate(`CREATE INDEX IF NOT EXISTS idx_sessions_seller ON sessions(seller_id)`);
+db.prepare('DELETE FROM sessions WHERE expires_at < unixepoch()').run();
+
 // F-05: per-user salt for password hashing
 migrate(`ALTER TABLE sellers ADD COLUMN salt TEXT DEFAULT NULL`);
 

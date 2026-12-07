@@ -209,6 +209,10 @@ async function resendCode() {
 }
 
 function logout() {
+  // H-02: end the server-side session too (fire and forget)
+  if (TOKEN) {
+    fetch(API + '/api/logout', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, keepalive: true }).catch(() => {});
+  }
   localStorage.removeItem('mr10x_token');
   localStorage.removeItem('mr10x_name');
   TOKEN = null;
