@@ -805,8 +805,13 @@ function toast(msg, duration = 2500) {
   setTimeout(() => t.classList.remove('show'), duration);
 }
 
+// C-03: escape every HTML-significant character, including the single quote.
+// User-supplied values are only ever placed in text/attribute positions — never
+// inside inline event handlers (see renderTable: data-* attributes + delegation).
 function escapeHtml(s) {
-  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(s || '')
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 function formatDate(ts) {
@@ -953,14 +958,14 @@ function renderTable(tab, sellers) {
     // أزرار الإجراءات حسب الحالة
     let actions = '';
     if (s.status === 'pending') {
-      actions += `<button class="btn btn-success" onclick="approveSeller('${s.id}')">✓ قبول</button>`;
-      actions += `<button class="btn btn-danger" onclick="rejectSeller('${s.id}')">✗ رفض</button>`;
+      actions += `<button class="btn btn-success" data-action="approve">✓ قبول</button>`;
+      actions += `<button class="btn btn-danger" data-action="reject">✗ رفض</button>`;
     } else if (s.status === 'active') {
-      actions += `<button class="btn btn-danger" style="font-size:12px" onclick="rejectSeller('${s.id}')">تعليق</button>`;
+      actions += `<button class="btn btn-danger" style="font-size:12px" data-action="reject">تعليق</button>`;
     } else if (s.status === 'rejected') {
-      actions += `<button class="btn btn-success" onclick="approveSeller('${s.id}')">↩ إعادة قبول</button>`;
+      actions += `<button class="btn btn-success" data-action="approve">↩ إعادة قبول</button>`;
     }
-    actions += `<button class="btn btn-ghost" style="color:var(--danger)" onclick="askDelete('${s.id}', '${escapeHtml(s.name)}')">🗑️</button>`;
+    actions += `<button class="btn btn-ghost" style="color:var(--danger)" data-action="delete">🗑️</button>`;
 
     // الاشتراك: كم باقي + تزويد الأيام في نفس السطر
     let left = '<span class="days-left none">بدون اشتراك</span>';
@@ -973,20 +978,19 @@ function renderTable(tab, sellers) {
     const subCell = `
       <div class="sub-line">
         ${left}
-        <input type="number" class="days-input" min="1" max="3650" placeholder="أيام" inputmode="numeric"
-               onkeydown="if(event.key==='Enter')addDays('${s.id}', this.nextElementSibling)">
-        <button class="btn-sub" onclick="addDays('${s.id}', this)">تزويد الأيام</button>
+        <input type="number" class="days-input" min="1" max="3650" placeholder="أيام" inputmode="numeric" data-action="days-input">
+        <button class="btn-sub" data-action="add-days">تزويد الأيام</button>
       </div>`;
 
     const currentPlan = s.plan_type || 'plan2';
     const planCell = `
-      <select class="plan-select" onchange="setPlan('${s.id}', this)">
+      <select class="plan-select" data-action="set-plan">
         <option value="plan1" ${currentPlan==='plan1'?'selected':''}>باقة 1 — تطبيق واحد</option>
         <option value="plan2" ${currentPlan==='plan2'?'selected':''}>باقة 2 — غير محدود</option>
         <option value="plan3" ${currentPlan==='plan3'?'selected':''}>باقة 3 — كل الميزات</option>
       </select>`;
 
-    return `<tr>
+    return `<tr data-id="${escapeHtml(s.id)}" data-name="${escapeHtml(s.name)}">
       <td data-label="المتجر"><strong>${escapeHtml(s.name)}</strong><div class="mail-sub" dir="ltr">${escapeHtml(s.email)}</div></td>
       <td data-label="الحالة"><span class="status-badge ${['pending','active','rejected'].includes(s.status) ? s.status : 'unknown'}">${statusLabel}</span></td>
       <td data-label="الاشتراك">${subCell}</td>
@@ -1011,6 +1015,39 @@ function renderTable(tab, sellers) {
       </table>
     </div>`;
 }
+
+// C-03: one delegated listener per table; ids/names come from the row's dataset,
+// never from strings interpolated into JavaScript.
+function wireTableEvents() {
+  document.querySelectorAll('[id^="table-"]').forEach(container => {
+    if (container.dataset.wired) return;
+    container.dataset.wired = '1';
+    container.addEventListener('click', e => {
+      const btn = e.target.closest('[data-action]');
+      const row = e.target.closest('tr[data-id]');
+      if (!btn || !row) return;
+      const id = row.dataset.id, name = row.dataset.name;
+      switch (btn.dataset.action) {
+        case 'approve':  return approveSeller(id);
+        case 'reject':   return rejectSeller(id);
+        case 'delete':   return askDelete(id, name);
+        case 'add-days': return addDays(id, btn);
+      }
+    });
+    container.addEventListener('change', e => {
+      const sel = e.target.closest('select[data-action="set-plan"]');
+      const row = e.target.closest('tr[data-id]');
+      if (sel && row) setPlan(row.dataset.id, sel);
+    });
+    container.addEventListener('keydown', e => {
+      if (e.key !== 'Enter') return;
+      const inp = e.target.closest('input[data-action="days-input"]');
+      const row = e.target.closest('tr[data-id]');
+      if (inp && row) addDays(row.dataset.id, inp.nextElementSibling);
+    });
+  });
+}
+document.addEventListener('DOMContentLoaded', wireTableEvents);
 
 // ── Tabs ──
 function switchTab(name, el) {

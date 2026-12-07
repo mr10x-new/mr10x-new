@@ -83,20 +83,8 @@ app.get('/admin', (req, res) => {
   res.sendFile(join(__dirname, '../../frontend/admin.html'));
 });
 
-// F-06: /go-admin now issues a session token instead of echoing the password in the URL
-// X-05: changed from GET to POST so credentials are in the request body, not the URL/query
-// (GET params appear in Railway access logs, server logs, and browser history)
-// F-01: return JSON token instead of redirect — prevents session token appearing in server logs
-app.post('/go-admin', (req, res) => {
-  const { email, pass } = req.body || {};
-  const ADMIN_EMAIL_ENV = process.env.ADMIN_EMAIL || '';
-  if (!safeCompare(pass || '', ADMIN_PASS)) return res.status(401).json({ error: 'Unauthorized' });
-  if (ADMIN_EMAIL_ENV && (!email || email.toLowerCase() !== ADMIN_EMAIL_ENV.toLowerCase()))
-    return res.status(401).json({ error: 'Unauthorized' });
-  const sessionToken = createAdminSession();
-  // Return token as JSON — client stores it and navigates to /admin itself
-  res.json({ token: sessionToken });
-});
+// C-04: the legacy POST /go-admin login (unused by the frontend) was removed — it
+// accepted the admin password without the rate limit that /api/admin/login enforces.
 
 app.use(express.static(join(__dirname, '../../frontend'), { dotfiles: 'allow' }));
 
@@ -251,6 +239,15 @@ app.post('/api/admin/login', (req, res) => {
   res.json({ token, expiresIn: 8 * 3600 });
 });
 
+// C-03: a display name is 2–60 printable characters, no markup/quotes/control chars.
+function isSafeName(name) {
+  if (typeof name !== 'string') return false;
+  const n = name.trim();
+  if (n.length < 2 || n.length > 60) return false;
+  // eslint-disable-next-line no-control-regex
+  return !/[<>"'`\\\u0000-\u001f\u007f]/.test(n);
+}
+
 // ─── HTML escaping (N-06) ─────────────────────────────────────────────────────
 function escapeHtml(str) {
   return String(str)
@@ -390,9 +387,12 @@ async function sendVerificationEmail(toEmail, toName, code) {
 // POST /api/register — إرسال كود التحقق على الإيميل
 app.post('/api/register', async (req, res) => {
   const b = req.body || {};
-  const name = str(b.name, 60).trim(), email = str(b.email, 254).trim(), password = str(b.password, 256);
+  const name = str(b.name, 200).trim(), email = str(b.email, 254).trim(), password = str(b.password, 256);
   const phone = str(b.phone, 32), plan_type = str(b.plan_type, 16);
   if (!name || !email || !password) return res.status(400).json({ error: 'عبّ جميع الخانات المطلوبة' });
+  // C-03: display names are shown in the admin panel and in emails — keep them
+  // short and free of markup/quote characters (defence in depth next to escaping).
+  if (!isSafeName(name)) return res.status(400).json({ error: 'الاسم يجب أن يكون بين 2 و60 حرفاً بدون رموز مثل < > " \' ` \\' });
   // N-07: enforce minimum password length consistently (matches /api/reset-password)
   if (password.length < 6) return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' });
   // B-06: validate email format before hitting the DB
