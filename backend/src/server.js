@@ -65,7 +65,10 @@ app.use((req, res, next) => {
   res.removeHeader('X-Powered-By');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('X-XSS-Protection', '1; mode=block');
+  // L-03: X-XSS-Protection is obsolete (and harmful in old browsers); HSTS added.
+  // CSP keeps 'unsafe-inline' for now: every page uses inline scripts/styles and
+  // moving to nonces needs a templating step — tracked as follow-up work.
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
   res.setHeader('Content-Security-Policy',
