@@ -1,7 +1,27 @@
+# dependencies
 node_modules/
-backend/.env
-backend/data.db
-backend/data.db-shm
-backend/data.db-wal
+
+# secrets — every .env in every folder, but keep the committed examples
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# SQLite database (backend/src/db.js writes <DATA_DIR>/mr10x.db; locally that is
+# backend/data/ — the Railway volume path in production). Never commit any of it.
+**/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# QA run history written locally
+qa-history.json
+
+# misc
 *.log
 .DS_Store
+coverage/
