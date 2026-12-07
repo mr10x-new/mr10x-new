@@ -12,10 +12,13 @@ test('Dockerfile: multi-stage, lockfile install, non-root, production', () => {
   assert.match(d, /npm ci --omit=dev/);
   assert.ok(!/npm install/.test(d), 'no unpinned npm install');
   assert.match(d, /ENV NODE_ENV=production/);
-  assert.match(d, /^USER node$/m);
+  // Non-root runtime is enforced by docker/entrypoint.sh (chown volume, then
+  // su-exec node) instead of USER node, so a root-owned Railway volume works.
+  assert.match(d, /^ENTRYPOINT \["\/usr\/local\/bin\/entrypoint\.sh"\]/m);
+  assert.doesNotMatch(d, /^USER\s+node/m);
   // build toolchain must only appear in the builder stage
   const runtime = d.split(/^FROM node:20-alpine$/m)[1];
-  assert.ok(runtime && !/apk add/.test(runtime), 'no toolchain in runtime image');
+  assert.ok(runtime && !/apk add[^\n]*\b(python3|make|g\+\+)\b/.test(runtime), 'no toolchain in runtime image');
 });
 
 test('QA runner declares nodemailer and has no hard-coded recipient address', () => {
