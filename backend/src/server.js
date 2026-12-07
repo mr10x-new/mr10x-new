@@ -10,6 +10,7 @@ import { guessHost, isSafeImapHost, testConnection as testImap, packPassword, fr
 import { encryptPassword, decryptPassword, loadKey } from './crypto-utils.js';
 import { outlookEnabled, getOutlookAuthUrl, exchangeOutlookCode, getOutlookAddress, storeOutlookTokens, pollOutlookMailboxes } from './outlook.js';
 import { extractCode } from './extract.js';
+import { storeCodeForMailbox } from './codes.js';
 import {
   gmailEnabled, makeOAuthState, parseOAuthState,
   getAuthUrl, exchangeCode, getGmailAddress,
@@ -1141,31 +1142,12 @@ app.post('/api/inbound/:token', (req, res) => {
     return res.json({ ok: true, extracted: false });
   }
 
-  // إيجاد السلوتس المرتبطة بهذا الصندوق
-  const slots = db.prepare('SELECT * FROM slots WHERE mailbox_id = ?').all(mailbox.id);
+  // M-04: shared storage — resets attempts only when the code is new for the slot
   const receivedTs = Math.floor(Date.now() / 1000);
-
-  for (const slot of slots) {
-    // تجنب التكرار
-    const exists = db.prepare(
-      'SELECT id FROM codes WHERE slot_id = ? AND code = ? AND received_at > ?'
-    ).get(slot.id, code, receivedTs - 60);
-    if (exists) continue;
-
-    db.prepare(`
-      INSERT INTO codes (id, slot_id, code, email_from, email_subj, received_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      randomUUID(), slot.id, code,
-      str(req.body?.from || req.body?.sender, 200).toLowerCase(),
-      subject.slice(0, 200),
-      receivedTs,
-      receivedTs + 10 * 60 // ينتهي بعد 10 دقائق
-    );
-    db.prepare('UPDATE slots SET code_attempts = 0 WHERE id = ?').run(slot.id);
-
-    console.log(`[Webhook] 🔑 كود جديد ${code} → slot ${slot.id}`);
-  }
+  const stored = storeCodeForMailbox(db, mailbox.id, {
+    code, subject, from: str(req.body?.from || req.body?.sender, 200), receivedAt: receivedTs, now: receivedTs,
+  });
+  if (stored) console.log(`[Webhook] new code stored for ${stored} slot(s) of mailbox ${mailbox.id}`);
 
   // تحديث last_sync
   db.prepare("UPDATE mailboxes SET last_sync = ?, status = 'active', last_error = NULL WHERE id = ?")

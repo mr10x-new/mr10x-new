@@ -14,8 +14,8 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { extractCode } from './extract.js';
-import { randomUUID } from 'node:crypto';
 import { decryptPassword } from './crypto-utils.js';
+import { storeCodeForMailbox } from './codes.js';
 
 // ── Env helpers ───────────────────────────────────────────────────────────────
 // Trim stray whitespace/newlines from OAuth env vars. A trailing space or \n in
@@ -267,29 +267,8 @@ export async function pollGmailMailboxes(db) {
           const code = extractCode(subject, body);
           if (!code) continue;
 
-          // Find slots linked to this mailbox
-          const slots = db.prepare('SELECT * FROM slots WHERE mailbox_id = ?').all(mailbox.id);
-          for (const slot of slots) {
-            const exists = db.prepare(
-              'SELECT id FROM codes WHERE slot_id = ? AND code = ? AND received_at > ?'
-            ).get(slot.id, code, now - 60);
-            if (exists) continue;
-
-            db.prepare(`
-              INSERT INTO codes (id, slot_id, code, email_from, email_subj, received_at, expires_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?)
-            `).run(
-              randomUUID(),
-              slot.id,
-              code,
-              from.toLowerCase().slice(0, 200),
-              subject.slice(0, 200),
-              Math.min(now, internalDate || now), // the email's own time, so the newest email wins
-              now + 10 * 60
-            );
-            db.prepare('UPDATE slots SET code_attempts = 0 WHERE id = ?').run(slot.id);
-            codesFound++;
-          }
+          // the email's own time is kept as received_at so the newest email wins
+          codesFound += storeCodeForMailbox(db, mailbox.id, { code, from, subject, receivedAt: internalDate, now });
         } catch (msgErr) {
           console.error(`[Gmail] error fetching message ${msgId}:`, msgErr.message);
         }

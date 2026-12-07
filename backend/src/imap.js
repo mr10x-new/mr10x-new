@@ -1,10 +1,10 @@
 // IMAP mailbox reader — "app password" connection method.
 // Lets a seller connect a mailbox with an app-specific password instead of Google OAuth.
 // imapflow is loaded lazily so a problem with the module can never stop the server from starting.
-import { randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { extractCode } from './extract.js';
 import { encryptPassword, decryptPassword } from './crypto-utils.js';
+import { storeCodeForMailbox } from './codes.js';
 
 // Stored passwords for this method carry this marker, so rows left over from the old
 // (removed) IMAP system are never picked up by the poller.
@@ -206,16 +206,7 @@ async function pollOne(db, mailbox) {
       markSeen.run(mailbox.id, msg.key, now);
       const code = extractCode(msg.subject, msg.body);
       if (!code) continue;
-      const slots = db.prepare('SELECT * FROM slots WHERE mailbox_id = ?').all(mailbox.id);
-      for (const slot of slots) {
-        const exists = db.prepare('SELECT id FROM codes WHERE slot_id = ? AND code = ? AND received_at > ?').get(slot.id, code, now - 60);
-        if (exists) continue;
-        db.prepare(`INSERT INTO codes (id, slot_id, code, email_from, email_subj, received_at, expires_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)`)
-          .run(randomUUID(), slot.id, code, msg.from.toLowerCase().slice(0, 200), msg.subject.slice(0, 200), Math.min(now, msg.internalDate || now), now + 10 * 60);
-        db.prepare('UPDATE slots SET code_attempts = 0 WHERE id = ?').run(slot.id);
-        codesFound++;
-      }
+      codesFound += storeCodeForMailbox(db, mailbox.id, { code, from: msg.from, subject: msg.subject, receivedAt: msg.internalDate, now });
     }
     db.prepare(`UPDATE mailboxes SET last_sync = ?, status = 'active', last_error = NULL WHERE id = ?`).run(now, mailbox.id);
     if (codesFound) console.log(`[IMAP] ${codesFound} new code(s) <- ${mailbox.email}`);
