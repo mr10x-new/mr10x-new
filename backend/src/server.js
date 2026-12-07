@@ -1300,19 +1300,49 @@ if (START_SERVER) {
 }
 
 // ─── Tap Payments Webhook (Apple Pay auto-activation) ─────────────────────────
-// Tap fires this when a charge succeeds — we activate the seller for 30 days
+// C-01: the request body is treated as a *hint only*. The webhook is public, so a
+// forged body could otherwise activate any seller for free. We take the charge id
+// from the body and fetch the authoritative charge from Tap with our secret key;
+// only a CAPTURED charge with a positive amount activates the subscription.
+const TAP_API_BASE = (process.env.TAP_API_BASE || 'https://api.tap.company').replace(/\/$/, '');
+const TAP_MIN_AMOUNT = Number(process.env.TAP_MIN_AMOUNT || 1);
+
+async function fetchTapCharge(chargeId) {
+  const r = await fetch(`${TAP_API_BASE}/v2/charges/${encodeURIComponent(chargeId)}`, {
+    headers: { Authorization: `Bearer ${process.env.TAP_SECRET_KEY}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!r.ok) throw new Error(`tap charge lookup failed (${r.status})`);
+  return r.json();
+}
+
 app.post('/api/pay/tap-webhook', async (req, res) => {
+  if (!rateLimit(`tap:${req.ip}`, 30, 60_000)) return res.status(429).json({ error: 'Too many requests' });
+  if (!process.env.TAP_SECRET_KEY) {
+    console.error('[TapWebhook] TAP_SECRET_KEY not set — webhook ignored');
+    return res.status(503).json({ error: 'payments_not_configured' });
+  }
+  const event = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+  // Tap sends either the charge object directly or wraps it under event.data
+  const hint = event.object === 'charge' ? event : (event.data && typeof event.data === 'object' ? event.data : {});
+  const chargeId = str(hint.id, 64);
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(chargeId)) return res.status(400).json({ error: 'bad_charge_id' });
+
+  let charge;
   try {
-    const event  = req.body || {};
-    // Tap sends either the charge object directly or wraps it under event.data
-    const charge = event.object === 'charge' ? event : (event.data || {});
+    charge = await fetchTapCharge(chargeId);
+  } catch (err) {
+    console.error('[TapWebhook] verification failed:', err.message);
+    // 502 so Tap retries later; nothing was activated
+    return res.status(502).json({ error: 'verification_failed' });
+  }
 
-    if (charge.status === 'CAPTURED') {
-      const email  = charge?.customer?.email;
-      const chargeId = charge.id || randomUUID();
-      const amount   = charge.amount || 0;
-      const currency = charge.currency || 'SAR';
+  try {
+    const amount   = Number(charge?.amount) || 0;
+    const currency = str(charge?.currency, 8) || 'SAR';
+    const email    = str(charge?.customer?.email, 254).toLowerCase();
 
+    if (charge?.id === chargeId && charge?.status === 'CAPTURED' && amount >= TAP_MIN_AMOUNT) {
       if (email) {
         const seller = db.prepare('SELECT id FROM sellers WHERE email = ?').get(email);
         const expiresAt = Math.floor(Date.now() / 1000) + (30 * 86400); // +30 days
@@ -1327,21 +1357,23 @@ app.post('/api/pay/tap-webhook', async (req, res) => {
               .run(randomUUID(), chargeId, seller.id, email, amount, currency);
           } catch (dupErr) { /* duplicate charge_id — idempotent */ }
 
-          console.log(`[TapWebhook] Activated seller ${email} until ${new Date(expiresAt * 1000).toISOString()}`);
+          console.log(`[TapWebhook] Activated seller ${seller.id} (charge ${chargeId}) until ${new Date(expiresAt * 1000).toISOString()}`);
         } else {
           // Seller not found — log charge anyway for manual follow-up
           try {
             db.prepare('INSERT INTO tap_payments (id, charge_id, seller_id, email, amount, currency) VALUES (?, ?, NULL, ?, ?, ?)')
               .run(randomUUID(), chargeId, email, amount, currency);
           } catch (dupErr) { /* duplicate */ }
-          console.warn(`[TapWebhook] No seller found for email: ${email}`);
+          console.warn(`[TapWebhook] No seller found for charge ${chargeId}`);
         }
       }
+    } else {
+      console.log(`[TapWebhook] charge ${chargeId} not activatable (status=${charge?.status}, amount=${amount})`);
     }
   } catch (err) {
     console.error('[TapWebhook] Error processing webhook:', err.message);
   }
-  // Always return 200 so Tap stops retrying
+  // 200 once verified (whatever the outcome) so Tap stops retrying
   res.json({ received: true });
 });
 
