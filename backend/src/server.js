@@ -146,7 +146,7 @@ setInterval(() => {
   for (const [k, v] of rateLimitStore) {
     if (v.resetAt < now) rateLimitStore.delete(k);
   }
-}, 5 * 60_000);
+}, 5 * 60_000).unref();
 
 // ─── Auth middleware (F-03: use api_token, F-07: subscription check) ──────────
 function authMiddleware(req, res, next) {
@@ -197,7 +197,7 @@ setInterval(() => {
   for (const [k, v] of adminSessions) {
     if (v.expiresAt < now) adminSessions.delete(k);
   }
-}, 60 * 60_000);
+}, 60 * 60_000).unref();
 
 function adminMiddleware(req, res, next) {
   // F-01: Accept session token from Authorization header ONLY: "AdminSession <token>"
@@ -243,7 +243,11 @@ const MAILJET_SECRET_KEY = process.env.MAILJET_SECRET_KEY;
 const MAILJET_FROM_EMAIL = process.env.MAILJET_FROM_EMAIL || 'noreply@mr10x.app';
 const MAILJET_FROM_NAME  = 'Mr10x';
 
+// Tests: MAIL_DRY_RUN=1 records outgoing mail instead of contacting a provider.
+export const sentMail = [];
+
 async function sendEmail({ to, subject, html }) {
+  if (process.env.MAIL_DRY_RUN === '1') { sentMail.push({ to, subject, html }); return; }
   // Try Mailjet first
   if (MAILJET_API_KEY && MAILJET_SECRET_KEY) {
     try {
@@ -1238,27 +1242,31 @@ app.get('/api/code/:token', (req, res) => {
 });
 
 // ─── Polling ──────────────────────────────────────────────────────────────────
-pollAll();
+// MR10X_NO_LISTEN=1 (tests): export the app without starting pollers or the listener.
+const START_SERVER = process.env.MR10X_NO_LISTEN !== '1';
+if (START_SERVER) pollAll();
 
-// IMAP (app password) polling — كل 5 ثواني
-setTimeout(() => pollImapMailboxes(db), 5_000);
-setInterval(() => pollImapMailboxes(db), 5_000);
+if (START_SERVER) {
+  // IMAP (app password) polling — كل 5 ثواني
+  setTimeout(() => pollImapMailboxes(db), 5_000);
+  setInterval(() => pollImapMailboxes(db), 5_000);
 
-// Outlook (Microsoft Graph) polling — كل 10 ثواني
-if (outlookEnabled()) {
-  setTimeout(() => pollOutlookMailboxes(db), 8_000);
-  setInterval(() => pollOutlookMailboxes(db), 10_000);
-  console.log('[Outlook] Polling enabled — every 10s');
-}
+  // Outlook (Microsoft Graph) polling — كل 10 ثواني
+  if (outlookEnabled()) {
+    setTimeout(() => pollOutlookMailboxes(db), 8_000);
+    setInterval(() => pollOutlookMailboxes(db), 10_000);
+    console.log('[Outlook] Polling enabled — every 10s');
+  }
 
-// Gmail polling — كل 60 ثانية
-if (gmailEnabled()) {
-  // Initial poll after 10 seconds (let server warm up)
-  setTimeout(() => pollGmailMailboxes(db), 10_000);
-  setInterval(() => pollGmailMailboxes(db), 60_000);
-  console.log('[Gmail] Polling enabled — every 60s');
-} else {
-  console.log('[Gmail] OAuth not configured (GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI missing)');
+  // Gmail polling — كل 60 ثانية
+  if (gmailEnabled()) {
+    // Initial poll after 10 seconds (let server warm up)
+    setTimeout(() => pollGmailMailboxes(db), 10_000);
+    setInterval(() => pollGmailMailboxes(db), 60_000);
+    console.log('[Gmail] Polling enabled — every 60s');
+  } else {
+    console.log('[Gmail] OAuth not configured (GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI missing)');
+  }
 }
 
 // ─── Tap Payments Webhook (Apple Pay auto-activation) ─────────────────────────
@@ -1307,6 +1315,10 @@ app.post('/api/pay/tap-webhook', async (req, res) => {
   res.json({ received: true });
 });
 
-app.listen(PORT, () => {
-  console.log(`Mr10x OTP Backend running on port ${PORT}`);
-});
+if (START_SERVER) {
+  app.listen(PORT, () => {
+    console.log(`Mr10x OTP Backend running on port ${PORT}`);
+  });
+}
+
+export default app;
