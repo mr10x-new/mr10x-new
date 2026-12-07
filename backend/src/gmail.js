@@ -32,7 +32,12 @@ const GMAIL_SCOPES = [
 ].join(' ');
 
 // ── State signing ─────────────────────────────────────────────────────────────
-const SECRET = () => process.env.SECRET || 'mr10x';
+// H-01: no fallback — server.js refuses to start without a strong SECRET.
+const SECRET = () => {
+  const s = process.env.SECRET || '';
+  if (s.length < 32) throw new Error('SECRET not configured');
+  return s;
+};
 
 export function makeOAuthState(mailboxId, sellerId) {
   const ts = Date.now();

@@ -90,6 +90,16 @@ app.use(express.static(join(__dirname, '../../frontend'), { dotfiles: 'allow' })
 
 const PORT = process.env.PORT || 4000;
 
+// ─── Startup configuration checks (fail fast, never fall back to a default) ──
+// H-01: SECRET is the password pepper and the HMAC key for OAuth state. The old
+// `|| 'mr10x'` fallback made both predictable whenever the variable was missing.
+const APP_SECRET = process.env.SECRET || '';
+if (APP_SECRET.length < 32) {
+  console.error('[FATAL] SECRET environment variable is missing or shorter than 32 characters.');
+  console.error('[FATAL] Generate one with: openssl rand -hex 32');
+  process.exit(1);
+}
+
 // ─── Utils ────────────────────────────────────────────────────────────────────
 // F-04: PBKDF2-SHA256 password hashing (memory-hard, GPU-resistant)
 // 100,000 iterations per OWASP 2023 recommendation for PBKDF2-HMAC-SHA256
@@ -102,11 +112,11 @@ const PBKDF2_KEYLEN = 32; // 32 bytes = 64 hex chars
  */
 function hashPw(pw, salt) {
   if (salt) {
-    const pepper = process.env.SECRET || 'mr10x';
+    const pepper = APP_SECRET;
     return pbkdf2Sync(pw + pepper, salt, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, 'sha256').toString('hex');
   }
   // legacy (no salt): SHA-256 for checking old unsalted accounts before migration
-  return createHash('sha256').update(pw + (process.env.SECRET || 'mr10x')).digest('hex');
+  return createHash('sha256').update(pw + APP_SECRET).digest('hex');
 }
 
 /**
@@ -115,7 +125,7 @@ function hashPw(pw, salt) {
  */
 function hashPwLegacy(pw, salt) {
   return createHash('sha256')
-    .update(salt + pw + (process.env.SECRET || 'mr10x'))
+    .update(salt + pw + APP_SECRET)
     .digest('hex');
 }
 
