@@ -915,7 +915,8 @@ app.post('/api/admin/qa-report', adminMiddleware, (req, res) => {
 app.get('/api/version', (req, res) => res.json({ commit: (process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7) }));
 app.get('/api/qa/status/:key', (req, res) => {
   const key = (process.env.QA_STATUS_KEY || '').trim();
-  if (!key || req.params.key !== key) return res.status(404).json({ error: 'Not found' });
+  // L-04: constant-time comparison
+  if (!key || !safeCompare(str(req.params.key, 256), key)) return res.status(404).json({ error: 'Not found' });
   const row = db.prepare('SELECT ts, json FROM qa_report WHERE id = 1').get();
   res.json({
     deployed_commit: (process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7),
