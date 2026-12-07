@@ -1198,13 +1198,18 @@ app.post('/api/slots', authMiddleware, (req, res) => {
   // Free-trial limits: 7 days OR 50 links, whichever comes first — only when no active paid subscription
   const nowSec = Math.floor(Date.now() / 1000);
   const onPaidSub = req.seller.subscription_expires_at && req.seller.subscription_expires_at > nowSec;
+  // M-02: `count` is clamped to 1..10 and then to whatever the plan / trial still allows
+  // (N-08: max 10 per request to limit DoS potential)
+  let n = Math.max(1, Math.min(Math.floor(count) || 1, 10));
+  const TRIAL_LINK_LIMIT = 50;
   if (!onPaidSub) {
     const createdAt = req.seller.created_at || nowSec;
     if (nowSec > createdAt + 7 * 86400)
       return res.status(403).json({ error: 'trial_expired', message: 'انتهت تجربتك المجانية (7 أيام). اشترك للمتابعة.' });
     const trialUsed = req.seller.trial_links_created || 0;
-    if (trialUsed >= 50)
+    if (trialUsed >= TRIAL_LINK_LIMIT)
       return res.status(403).json({ error: 'trial_limit', message: 'وصلت حد التجربة المجانية (50 رابط). اشترك للمتابعة.' });
+    n = Math.min(n, TRIAL_LINK_LIMIT - trialUsed);
   }
 
   const seller = db.prepare('SELECT plan_type FROM sellers WHERE id = ?').get(req.seller.id);
@@ -1213,11 +1218,10 @@ app.post('/api/slots', authMiddleware, (req, res) => {
     const existingCount = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ?').get(req.seller.id).n;
     if (existingCount >= 1)
       return res.status(403).json({ error: 'plan_limit', message: 'باقتك تسمح بتطبيق واحد فقط. يرجى الترقية للباقة الثانية أو الثالثة.' });
+    n = 1;
   }
 
   const created = [];
-  // N-08: lower max bulk slots from 100 → 10 to limit DoS potential
-  const n = Math.min(Number(count) || 1, 10);
   // N-01: encrypt account_password before storing
   const encryptedAccountPassword = account_password ? encryptPassword(account_password) : '';
   for (let i = 0; i < n; i++) {
