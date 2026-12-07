@@ -498,8 +498,20 @@ app.post('/api/verify-email', (req, res) => {
     db.prepare('DELETE FROM email_verifications WHERE id = ?').run(verifyId);
     return res.status(400).json({ error: 'انتهت صلاحية الكود، أعد التسجيل' });
   }
+  // M-06: at most 5 wrong codes per signup — then the record is discarded
+  const MAX_VERIFY_ATTEMPTS = 5;
+  if ((record.attempts || 0) >= MAX_VERIFY_ATTEMPTS) {
+    db.prepare('DELETE FROM email_verifications WHERE id = ?').run(verifyId);
+    return res.status(400).json({ error: 'تجاوزت عدد المحاولات، أعد التسجيل' });
+  }
   if (!safeCompare(String(code).trim(), record.code)) {
-    return res.status(400).json({ error: 'الكود غير صحيح' });
+    const attempts = (record.attempts || 0) + 1;
+    if (attempts >= MAX_VERIFY_ATTEMPTS) {
+      db.prepare('DELETE FROM email_verifications WHERE id = ?').run(verifyId);
+      return res.status(400).json({ error: 'تجاوزت عدد المحاولات، أعد التسجيل' });
+    }
+    db.prepare('UPDATE email_verifications SET attempts = ? WHERE id = ?').run(attempts, verifyId);
+    return res.status(400).json({ error: 'الكود غير صحيح', attempts_left: MAX_VERIFY_ATTEMPTS - attempts });
   }
 
   const existing = db.prepare('SELECT id FROM sellers WHERE email = ?').get(record.email);
