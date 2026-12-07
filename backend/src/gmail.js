@@ -214,6 +214,15 @@ function parseMessage(msg) {
   };
 }
 
+// Human-readable reason for the seller. Never includes provider error payloads.
+export function friendlyGmailError(err) {
+  const m = String(err?.message || err || '').toLowerCase();
+  if (/invalid_grant|unauthorized|401|403|insufficient/.test(m)) return 'انتهى ربط Gmail. أعد الربط من جديد.';
+  if (/429|rate|quota/.test(m)) return 'تجاوزنا حد Gmail مؤقتاً. سنعيد المحاولة تلقائياً.';
+  if (/timeout|etimedout|econnreset|enotfound|fetch failed/.test(m)) return 'تعذّر الاتصال بـ Gmail مؤقتاً.';
+  return 'تعذّر قراءة البريد من Gmail مؤقتاً.';
+}
+
 // ── Main polling function ─────────────────────────────────────────────────────
 /**
  * Called by setInterval every 60s.
@@ -285,9 +294,10 @@ export async function pollGmailMailboxes(db) {
       if (codesFound) console.log(`[Gmail] ${codesFound} new code(s) for mailbox ${mailbox.id}`);
 
     } catch (err) {
-      console.error(`[Gmail] poll error for mailbox ${mailbox.id}:`, err.message);
+      console.error(`[Gmail] poll error for mailbox ${mailbox.id}:`, String(err?.message || err).slice(0, 160));
+      // L-08: the seller sees a friendly reason, never Google's raw error JSON
       db.prepare(`UPDATE mailboxes SET last_error = ?, status = 'error' WHERE id = ?`)
-        .run(err.message.slice(0, 200), mailbox.id);
+        .run(friendlyGmailError(err), mailbox.id);
     }
   }
 }
