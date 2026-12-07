@@ -32,3 +32,9 @@ export function storeCodeForMailbox(db, mailboxId, { code, from = '', subject = 
   }
   return stored;
 }
+
+/** L-07: delete codes that expired more than `graceSec` ago. Returns rows removed. */
+export function purgeExpiredCodes(db, graceSec = 7 * 86400) {
+  const cutoff = Math.floor(Date.now() / 1000) - graceSec;
+  return db.prepare('DELETE FROM codes WHERE expires_at < ?').run(cutoff).changes;
+}

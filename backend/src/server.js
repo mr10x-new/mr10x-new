@@ -10,7 +10,7 @@ import { guessHost, isSafeImapHost, testConnection as testImap, packPassword, fr
 import { encryptPassword, decryptPassword, loadKey } from './crypto-utils.js';
 import { outlookEnabled, getOutlookAuthUrl, exchangeOutlookCode, getOutlookAddress, storeOutlookTokens, pollOutlookMailboxes } from './outlook.js';
 import { extractCode } from './extract.js';
-import { storeCodeForMailbox } from './codes.js';
+import { storeCodeForMailbox, purgeExpiredCodes } from './codes.js';
 import {
   gmailEnabled, makeOAuthState, parseOAuthState,
   getAuthUrl, exchangeCode, getGmailAddress,
@@ -1349,6 +1349,11 @@ app.get('/api/code/:token', (req, res) => {
     account_password: rawPass
   });
 });
+
+// L-07: codes are only useful for 10 minutes; purge the table (keeping a week for
+// the admin stats) once at boot and then every 6 hours.
+try { purgeExpiredCodes(db); } catch (e) { console.error('[codes] purge failed:', e.message); }
+setInterval(() => { try { purgeExpiredCodes(db); } catch {} }, 6 * 60 * 60_000).unref();
 
 // ─── Polling ──────────────────────────────────────────────────────────────────
 // MR10X_NO_LISTEN=1 (tests): export the app without starting pollers or the listener.

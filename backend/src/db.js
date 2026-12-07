@@ -161,6 +161,7 @@ migrate(`ALTER TABLE slots ADD COLUMN account_password_encrypted INTEGER DEFAULT
 // F-09: indexes for high-frequency lookups
 migrate(`CREATE UNIQUE INDEX IF NOT EXISTS idx_slots_token ON slots(token)`);
 migrate(`CREATE INDEX IF NOT EXISTS idx_codes_slot_id ON codes(slot_id)`);
+migrate(`CREATE INDEX IF NOT EXISTS idx_codes_expires ON codes(expires_at)`);
 
 // Webhook forwarding — each mailbox gets a unique inbound token
 migrate(`ALTER TABLE mailboxes ADD COLUMN webhook_token TEXT`);
@@ -174,14 +175,15 @@ for (const m of mailboxesWithoutToken) {
 }
 
 // Gmail OAuth2 — ربط مباشر بدون إعداد يدوي
-try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_refresh_token TEXT DEFAULT NULL`); } catch {}
-try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_access_token  TEXT DEFAULT NULL`); } catch {}
-try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_token_expiry  INTEGER DEFAULT NULL`); } catch {}
-try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_last_sync_ts  INTEGER DEFAULT NULL`); } catch {}
-try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_email         TEXT DEFAULT NULL`); } catch {}
+// L-06: same idempotent migrate() helper as everywhere else (logs unexpected errors)
+migrate(`ALTER TABLE mailboxes ADD COLUMN gmail_refresh_token TEXT DEFAULT NULL`);
+migrate(`ALTER TABLE mailboxes ADD COLUMN gmail_access_token  TEXT DEFAULT NULL`);
+migrate(`ALTER TABLE mailboxes ADD COLUMN gmail_token_expiry  INTEGER DEFAULT NULL`);
+migrate(`ALTER TABLE mailboxes ADD COLUMN gmail_last_sync_ts  INTEGER DEFAULT NULL`);
+migrate(`ALTER TABLE mailboxes ADD COLUMN gmail_email         TEXT DEFAULT NULL`);
 // Outlook (Microsoft OAuth)
 for (const c of ['ms_refresh_token TEXT', 'ms_access_token TEXT', 'ms_token_expiry INTEGER', 'ms_last_sync_ts INTEGER', 'ms_email TEXT', 'provider TEXT']) {
-  try { db.exec(`ALTER TABLE mailboxes ADD COLUMN ${c} DEFAULT NULL`); } catch {}
+  migrate(`ALTER TABLE mailboxes ADD COLUMN ${c} DEFAULT NULL`);
 }
 
 // F-11: clean up stale verification and reset records (older than 24h past expiry)
