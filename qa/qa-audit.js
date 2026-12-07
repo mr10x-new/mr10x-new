@@ -21,7 +21,9 @@
  * Email delivery of the report (pick one):
  *   GMAIL_USER + GMAIL_APP_PASSWORD   (Gmail SMTP)   — or —   RESEND_API_KEY
  * Optional:
- *   BASE_URL  (default https://mr10x.co)   REPORT_TO (default x100mr10xmr10x@gmail.com)
+ *   BASE_URL  (default https://mr10x.co)
+ * Required for any email (report or alert):
+ *   REPORT_TO                       recipient address
  */
 
 import fs from 'node:fs';
@@ -29,7 +31,8 @@ const BASE = (process.env.BASE_URL || 'https://mr10x.co').replace(/\/$/, '');
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const QA_SELLER_EMAIL = process.env.QA_SELLER_EMAIL || '';
 const QA_SELLER_PASSWORD = process.env.QA_SELLER_PASSWORD || '';
-const REPORT_TO = process.env.REPORT_TO || 'x100mr10xmr10x@gmail.com';
+// M-11: no hard-coded recipient — REPORT_TO must be set in the job's environment.
+const REPORT_TO = (process.env.REPORT_TO || '').trim();
 
 const results = [];
 const add = (id, group, name, status, detail = '') => results.push({ id, group, name, status, detail });
@@ -528,6 +531,7 @@ function buildHtml(digest = '') {
 }
 
 async function sendEmail(html, subjectOverride) {
+  if (!REPORT_TO) throw new Error('REPORT_TO is not set — no recipient for the QA report');
   const subject = subjectOverride || `🛡️ تقرير Mr10x اليومي — ${new Date().toLocaleDateString('ar-SA', { timeZone: 'Asia/Riyadh' })}`;
   if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
     const nodemailer = (await import('nodemailer')).default;
