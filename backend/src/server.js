@@ -7,7 +7,7 @@ import { join, dirname } from 'node:path';
 import db from './db.js';
 import { pollAll } from './poller.js';
 import { guessHost, isSafeImapHost, testConnection as testImap, packPassword, friendlyImapError, pollImapMailboxes, IMAP_MARK } from './imap.js';
-import { encryptPassword, decryptPassword } from './crypto-utils.js';
+import { encryptPassword, decryptPassword, loadKey } from './crypto-utils.js';
 import { outlookEnabled, getOutlookAuthUrl, exchangeOutlookCode, getOutlookAddress, storeOutlookTokens, pollOutlookMailboxes } from './outlook.js';
 import { extractCode } from './extract.js';
 import {
@@ -99,6 +99,9 @@ if (APP_SECRET.length < 32) {
   console.error('[FATAL] Generate one with: openssl rand -hex 32');
   process.exit(1);
 }
+
+// M-05: validate IMAP_ENCRYPT_KEY now (exit 1 if invalid) instead of inside a request
+loadKey();
 
 // ─── Utils ────────────────────────────────────────────────────────────────────
 // F-04: PBKDF2-SHA256 password hashing (memory-hard, GPU-resistant)
