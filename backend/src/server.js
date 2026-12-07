@@ -1196,7 +1196,7 @@ app.get('/api/slots', authMiddleware, (req, res) => {
     SELECT s.id, s.label, s.token, s.mailbox_id, s.created_at,
            s.account_email,
            m.email as mailbox_email,
-           (SELECT code FROM codes WHERE slot_id = s.id ORDER BY received_at DESC LIMIT 1) as latest_code
+           (SELECT code FROM codes WHERE slot_id = s.id ORDER BY received_at DESC, rowid DESC LIMIT 1) as latest_code
     FROM slots s JOIN mailboxes m ON m.id = s.mailbox_id
     WHERE s.seller_id = ? ORDER BY s.created_at DESC`)
     .all(req.seller.id);
@@ -1331,7 +1331,7 @@ app.get('/api/code/:token', (req, res) => {
   const code = db.prepare(`
     SELECT code, received_at, expires_at FROM codes
     WHERE slot_id = ? AND expires_at > ?
-    ORDER BY received_at DESC LIMIT 1`)
+    ORDER BY received_at DESC, rowid DESC LIMIT 1`)
     .get(slot.id, Math.floor(Date.now() / 1000));
 
   if (!code) return res.json({ status: 'waiting', label: slot.label, account_email: slot.account_email || '', account_password: rawPass });
