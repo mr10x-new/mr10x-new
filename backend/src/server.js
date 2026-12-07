@@ -87,7 +87,11 @@ app.get('/admin', (req, res) => {
 // C-04: the legacy POST /go-admin login (unused by the frontend) was removed — it
 // accepted the admin password without the rate limit that /api/admin/login enforces.
 
-app.use(express.static(join(__dirname, '../../frontend'), { dotfiles: 'allow' }));
+// M-09: dotfiles are only served from /.well-known (Apple Pay / ACME verification);
+// everything else that starts with a dot under frontend/ is invisible.
+const FRONTEND_DIR = join(__dirname, '../../frontend');
+app.use('/.well-known', express.static(join(FRONTEND_DIR, '.well-known'), { dotfiles: 'allow', index: false }));
+app.use(express.static(FRONTEND_DIR, { dotfiles: 'ignore' }));
 
 const PORT = process.env.PORT || 4000;
 
