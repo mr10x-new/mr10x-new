@@ -955,7 +955,7 @@ app.get('/api/auth/gmail/callback', async (req, res) => {
           gmail_email = ?, gmail_last_sync_ts = ?, status = 'active', last_error = NULL
       WHERE id = ?
     `).run(
-      tokens.refresh_token,
+      encryptPassword(tokens.refresh_token), // H-03: encrypted at rest, like Outlook
       tokens.access_token,
       expiry,
       gmailEmail || mailbox.email,

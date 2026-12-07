@@ -15,6 +15,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { extractCode } from './extract.js';
 import { randomUUID } from 'node:crypto';
+import { decryptPassword } from './crypto-utils.js';
 
 // ── Env helpers ───────────────────────────────────────────────────────────────
 // Trim stray whitespace/newlines from OAuth env vars. A trailing space or \n in
@@ -134,7 +135,8 @@ export async function ensureFreshToken(db, mailbox) {
   // Need to refresh
   if (!mailbox.gmail_refresh_token) return null;
   try {
-    const data = await refreshToken(mailbox.gmail_refresh_token);
+    // H-03: stored encrypted (legacy plaintext rows pass through decryptPassword unchanged)
+    const data = await refreshToken(decryptPassword(mailbox.gmail_refresh_token));
     const expiry = now + (data.expires_in || 3600);
     db.prepare(`
       UPDATE mailboxes SET gmail_access_token = ?, gmail_token_expiry = ?, last_error = NULL
