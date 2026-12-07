@@ -99,7 +99,7 @@ export function extractCode(subject = '', body = '') {
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
-    .replace(/[‎‏‪-‮]/g, ''); // bidi marks around numbers
+    .replace(/[\u200e\u200f\u202a-\u202e]/g, ''); // bidi marks around numbers
   const fullText = `${subjectClean}\n${bodyText}`;
 
   // محاولة 1: Google G-XXXXXX
