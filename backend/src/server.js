@@ -447,8 +447,26 @@ app.post('/api/register', async (req, res) => {
       !rateLimit(`register-email:${email.toLowerCase()}`, 3, 60 * 60_000)) {
     return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
   }
-  const existing = db.prepare('SELECT id FROM sellers WHERE email = ?').get(email.toLowerCase());
-  if (existing) return res.status(409).json({ error: 'البريد الإلكتروني مسجّل مسبقاً، سجّل الدخول' });
+  // M-07: an address that already has an account gets the SAME response as a new
+  // one (so the endpoint cannot be used to enumerate accounts). The owner receives
+  // a "you already have an account" email instead of a verification code; the
+  // returned verifyId is opaque and matches no record. Attacker-supplied fields
+  // (name, password) are never used.
+  const existing = db.prepare('SELECT id, name FROM sellers WHERE email = ?').get(email.toLowerCase());
+  if (existing) {
+    sendEmail({
+      to: email.toLowerCase(),
+      subject: 'لديك حساب بالفعل في Mr10x',
+      html: `
+        <div dir="rtl" style="font-family: Arial, sans-serif; max-width: 480px; margin: auto;">
+          <h2 style="color: #7c3aed;">مرحباً ${escapeHtml(existing.name)} 👋</h2>
+          <p>وصلنا طلب تسجيل جديد بهذا البريد، لكن لديك حساب بالفعل في <strong>Mr10x</strong>.</p>
+          <p>سجّل الدخول مباشرةً، وإذا نسيت كلمة المرور استخدم «نسيت كلمة المرور» في صفحة الدخول.</p>
+          <p style="color: #888; font-size: 12px;">إذا لم تطلب هذا، تجاهل هذه الرسالة — لم يتغيّر شيء في حسابك.</p>
+        </div>`,
+    }).catch(err => console.error('[MAIL ERROR] existing-account notice:', err.message));
+    return res.json({ verify: true, verifyId: randomUUID() });
+  }
 
   const validPlan = ['plan1', 'plan2', 'plan3'].includes(plan_type) ? plan_type : 'plan2';
 
