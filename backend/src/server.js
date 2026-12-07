@@ -437,6 +437,12 @@ app.post('/api/register', async (req, res) => {
   if (password.length < 6) return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' });
   // B-06: validate email format before hitting the DB
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'صيغة البريد الإلكتروني غير صحيحة' });
+  // H-06: every accepted registration sends an email — cap per IP and per address
+  // so the endpoint cannot be used to flood a mailbox or burn the mail quota.
+  if (!rateLimit(`register-ip:${req.ip}`, 20, 60 * 60_000) ||
+      !rateLimit(`register-email:${email.toLowerCase()}`, 3, 60 * 60_000)) {
+    return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
+  }
   const existing = db.prepare('SELECT id FROM sellers WHERE email = ?').get(email.toLowerCase());
   if (existing) return res.status(409).json({ error: 'البريد الإلكتروني مسجّل مسبقاً، سجّل الدخول' });
 
@@ -608,9 +614,10 @@ app.post('/api/resend-verify', async (req, res) => {
   const record = db.prepare('SELECT * FROM email_verifications WHERE id = ?').get(verifyId);
   if (!record) return res.status(404).json({ error: 'انتهت صلاحية الطلب. أعد التسجيل.' });
   if (record.used) return res.status(400).json({ error: 'تم تأكيد هذا الحساب مسبقاً.' });
-  // refresh expiry to 15 min and resend the same code
-  const newExpiry = Math.floor(Date.now() / 1000) + 900;
-  db.prepare('UPDATE email_verifications SET expires_at = ? WHERE id = ?').run(newExpiry, verifyId);
+  if (record.expires_at < Math.floor(Date.now() / 1000)) return res.status(400).json({ error: 'انتهت صلاحية الكود، أعد التسجيل' });
+  // H-06: at most 3 resends per signup, and the original 15-minute window is NOT extended
+  if ((record.resend_count || 0) >= 3) return res.status(429).json({ error: 'تجاوزت عدد مرات إعادة الإرسال. أعد التسجيل من جديد.' });
+  db.prepare('UPDATE email_verifications SET resend_count = COALESCE(resend_count, 0) + 1 WHERE id = ?').run(verifyId);
   try {
     const mailTimeout = new Promise((_, reject) =>
       setTimeout(() => reject(new Error('Email send timed out after 15s')), 15_000)
@@ -682,10 +689,10 @@ app.post('/api/forgot-password', async (req, res) => {
   const email = str(req.body?.email, 254);
   if (!email) return res.status(400).json({ error: 'أدخل البريد الإلكتروني' });
 
-  // F-13: rate limit by IP — 5 requests per 10 minutes
+  // F-13: rate limit by IP — 5 requests per 10 minutes; H-06: and 3 per address per hour
   // N-02: use req.ip (trust proxy=1 set above) instead of parsing X-Forwarded-For manually
   const ip = req.ip;
-  if (!rateLimit(`fp:${ip}`, 5, 10 * 60_000)) {
+  if (!rateLimit(`fp:${ip}`, 5, 10 * 60_000) || !rateLimit(`fp-email:${email.toLowerCase()}`, 3, 60 * 60_000)) {
     return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
   }
 

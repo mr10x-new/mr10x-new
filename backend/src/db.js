@@ -113,6 +113,9 @@ migrate(`ALTER TABLE sellers ADD COLUMN subscription_expires_at INTEGER DEFAULT 
 migrate(`ALTER TABLE sellers ADD COLUMN plan_type TEXT DEFAULT 'plan2'`);
 migrate(`ALTER TABLE sellers ADD COLUMN trial_links_created INTEGER DEFAULT 0`);
 migrate(`ALTER TABLE email_verifications ADD COLUMN plan_type TEXT DEFAULT 'plan2'`);
+// H-06 / M-06: per-record counters — resends and wrong-code attempts
+migrate(`ALTER TABLE email_verifications ADD COLUMN resend_count INTEGER DEFAULT 0`);
+migrate(`ALTER TABLE email_verifications ADD COLUMN attempts INTEGER DEFAULT 0`);
 
 // F-03: separate api_token column so the seller's UUID is not used as auth token
 migrate(`ALTER TABLE sellers ADD COLUMN api_token TEXT`);
