@@ -579,7 +579,7 @@ app.post('/api/verify-email', (req, res) => {
               </td></tr>
               <!-- Body -->
               <tr><td style="padding:36px 32px;">
-                <div style="font-size:22px;font-weight:800;margin-bottom:12px;">مرحباً، ${record.name} 👋</div>
+                <div style="font-size:22px;font-weight:800;margin-bottom:12px;">مرحباً، ${escapeHtml(record.name)} 👋</div>
                 <p style="color:#8a8898;line-height:1.7;margin:0 0 24px;">
                   تم إنشاء حسابك في Mr10x وتفعيله مباشرةً. بدأت تجربتك المجانية — 7 أيام أو 50 رابط للعملاء (أيّهما أولاً). سجّل الدخول وابدأ فوراً.
                 </p>
@@ -588,8 +588,8 @@ app.post('/api/verify-email', (req, res) => {
                 <table width="100%" cellpadding="0" cellspacing="0" style="background:#1f1f28;border-radius:12px;border:1px solid rgba(255,255,255,0.07);margin-bottom:28px;">
                   <tr><td style="padding:20px 24px;">
                     <div style="color:#8a8898;font-size:12px;font-weight:700;letter-spacing:1px;margin-bottom:12px;">تفاصيل الحساب</div>
-                    <div style="margin-bottom:8px;font-size:14px;"><span style="color:#8a8898;">الاسم: </span>${record.name}</div>
-                    <div style="margin-bottom:8px;font-size:14px;"><span style="color:#8a8898;">البريد: </span>${record.email}</div>
+                    <div style="margin-bottom:8px;font-size:14px;"><span style="color:#8a8898;">الاسم: </span>${escapeHtml(record.name)}</div>
+                    <div style="margin-bottom:8px;font-size:14px;"><span style="color:#8a8898;">البريد: </span>${escapeHtml(record.email)}</div>
                     <div style="font-size:14px;"><span style="color:#8a8898;">الحالة: </span><span style="color:#22c55e;font-weight:700;">نشط — تجربة مجانية</span></div>
                   </td></tr>
                 </table>
