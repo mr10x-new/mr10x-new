@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, accessSync, constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -9,7 +9,16 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // (RAILWAY_VOLUME_MOUNT_PATH is injected by Railway); otherwise fall back
 // to the in-image ./data dir. This keeps all data across redeploys.
 const DATA_DIR = process.env.RAILWAY_VOLUME_MOUNT_PATH || join(__dirname, '../../data');
-mkdirSync(DATA_DIR, { recursive: true });
+try {
+  mkdirSync(DATA_DIR, { recursive: true });
+  accessSync(DATA_DIR, constants.W_OK);
+} catch (e) {
+  // M-08: the container runs as the unprivileged `node` user; a volume mounted
+  // root-only shows up here as a clear message instead of a cryptic SQLite error.
+  console.error(`[FATAL] data directory ${DATA_DIR} is not writable (${e.code || e.message}). ` +
+    'Check the volume mount permissions for the `node` user.');
+  process.exit(1);
+}
 
 const db = new Database(join(DATA_DIR, 'mr10x.db'));
 db.pragma('journal_mode = WAL');
