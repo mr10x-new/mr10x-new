@@ -49,7 +49,7 @@ function withTimeout(promise, ms, onTimeout) {
 }
 
 // A public-looking name can still point at a private address — check what it resolves to.
-function isPrivateIp(ip) {
+export function isPrivateIp(ip) {
   const a = String(ip).toLowerCase();
   if (a.includes(':')) return a === '::1' || a === '::' || a.startsWith('fc') || a.startsWith('fd') || a.startsWith('fe80') || a.startsWith('::ffff:');
   const o = a.split('.').map(Number);
@@ -58,21 +58,36 @@ function isPrivateIp(ip) {
          (o[0] === 169 && o[1] === 254) || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) ||
          (o[0] === 192 && o[1] === 168) || o[0] >= 224;
 }
-async function assertPublicHost(host) {
+/**
+ * M-10: resolve the hostname once, reject anything private, and return the exact
+ * address that passed the check. The connection is then made to that address
+ * (with SNI/cert checks still against the hostname), so a second DNS lookup by
+ * the IMAP library cannot be answered with an internal address (DNS rebinding).
+ * `lookupFn` is injectable for tests.
+ */
+export async function resolvePublicHost(host, lookupFn = lookup) {
   if (!isSafeImapHost(host)) throw new Error('host not allowed');
-  const addrs = await lookup(host, { all: true });
+  const addrs = await lookupFn(host, { all: true });
   if (!addrs.length || addrs.some(a => isPrivateIp(a.address))) throw new Error('host not allowed');
+  return addrs[0].address;
 }
 
-async function openClient(email, pass, host, port) {
-  await assertPublicHost(host);
-  const { ImapFlow } = await import('imapflow');
-  const client = new ImapFlow({
-    host, port: port || 993, secure: true,
+/** Connection options pinned to a vetted IP; TLS still validates the real hostname. */
+export function buildClientOptions(email, pass, host, ip, port) {
+  return {
+    host: ip, port: port || 993, secure: true,
+    servername: host,
+    tls: { servername: host, rejectUnauthorized: true },
     auth: { user: email, pass },
     logger: false,
     connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 25_000,
-  });
+  };
+}
+
+async function openClient(email, pass, host, port) {
+  const ip = await resolvePublicHost(host);
+  const { ImapFlow } = await import('imapflow');
+  const client = new ImapFlow(buildClientOptions(email, pass, host, ip, port));
   client.on('error', () => {}); // errors surface through the awaited calls; never crash the process
   await client.connect();
   return client;
