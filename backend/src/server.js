@@ -895,11 +895,7 @@ app.patch('/api/admin/sellers/:id/plan', adminMiddleware, (req, res) => {
   res.json({ ok: true });
 });
 
-// TEMP DEBUG: retrieve OTP code for testing (admin only)
-app.get('/api/admin/debug/otp', adminMiddleware, (req, res) => {
-  const records = db.prepare('SELECT id, email, code, name, expires_at FROM email_verifications ORDER BY rowid DESC LIMIT 10').all();
-  res.json(records);
-});
+// L-01: the temporary /api/admin/debug/otp route (exposed live signup codes) was removed.
 
 // ─── QA status ─────────────────────────────────────────────────────────────────
 // The QA runner posts its latest result here; a monitor reads it back through a
