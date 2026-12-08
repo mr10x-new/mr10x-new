@@ -1,10 +1,10 @@
 // IMAP mailbox reader — "app password" connection method.
 // Lets a seller connect a mailbox with an app-specific password instead of Google OAuth.
 // imapflow is loaded lazily so a problem with the module can never stop the server from starting.
-import { randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { extractCode } from './extract.js';
 import { encryptPassword, decryptPassword } from './crypto-utils.js';
+import { storeCodeForMailbox } from './codes.js';
 
 // Stored passwords for this method carry this marker, so rows left over from the old
 // (removed) IMAP system are never picked up by the poller.
@@ -49,7 +49,7 @@ function withTimeout(promise, ms, onTimeout) {
 }
 
 // A public-looking name can still point at a private address — check what it resolves to.
-function isPrivateIp(ip) {
+export function isPrivateIp(ip) {
   const a = String(ip).toLowerCase();
   if (a.includes(':')) return a === '::1' || a === '::' || a.startsWith('fc') || a.startsWith('fd') || a.startsWith('fe80') || a.startsWith('::ffff:');
   const o = a.split('.').map(Number);
@@ -58,21 +58,36 @@ function isPrivateIp(ip) {
          (o[0] === 169 && o[1] === 254) || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) ||
          (o[0] === 192 && o[1] === 168) || o[0] >= 224;
 }
-async function assertPublicHost(host) {
+/**
+ * M-10: resolve the hostname once, reject anything private, and return the exact
+ * address that passed the check. The connection is then made to that address
+ * (with SNI/cert checks still against the hostname), so a second DNS lookup by
+ * the IMAP library cannot be answered with an internal address (DNS rebinding).
+ * `lookupFn` is injectable for tests.
+ */
+export async function resolvePublicHost(host, lookupFn = lookup) {
   if (!isSafeImapHost(host)) throw new Error('host not allowed');
-  const addrs = await lookup(host, { all: true });
+  const addrs = await lookupFn(host, { all: true });
   if (!addrs.length || addrs.some(a => isPrivateIp(a.address))) throw new Error('host not allowed');
+  return addrs[0].address;
 }
 
-async function openClient(email, pass, host, port) {
-  await assertPublicHost(host);
-  const { ImapFlow } = await import('imapflow');
-  const client = new ImapFlow({
-    host, port: port || 993, secure: true,
+/** Connection options pinned to a vetted IP; TLS still validates the real hostname. */
+export function buildClientOptions(email, pass, host, ip, port) {
+  return {
+    host: ip, port: port || 993, secure: true,
+    servername: host,
+    tls: { servername: host, rejectUnauthorized: true },
     auth: { user: email, pass },
     logger: false,
     connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 25_000,
-  });
+  };
+}
+
+async function openClient(email, pass, host, port) {
+  const ip = await resolvePublicHost(host);
+  const { ImapFlow } = await import('imapflow');
+  const client = new ImapFlow(buildClientOptions(email, pass, host, ip, port));
   client.on('error', () => {}); // errors surface through the awaited calls; never crash the process
   await client.connect();
   return client;
@@ -191,26 +206,17 @@ async function pollOne(db, mailbox) {
       markSeen.run(mailbox.id, msg.key, now);
       const code = extractCode(msg.subject, msg.body);
       if (!code) continue;
-      const slots = db.prepare('SELECT * FROM slots WHERE mailbox_id = ?').all(mailbox.id);
-      for (const slot of slots) {
-        const exists = db.prepare('SELECT id FROM codes WHERE slot_id = ? AND code = ? AND received_at > ?').get(slot.id, code, now - 60);
-        if (exists) continue;
-        db.prepare(`INSERT INTO codes (id, slot_id, code, email_from, email_subj, received_at, expires_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)`)
-          .run(randomUUID(), slot.id, code, msg.from.toLowerCase().slice(0, 200), msg.subject.slice(0, 200), Math.min(now, msg.internalDate || now), now + 10 * 60);
-        db.prepare('UPDATE slots SET code_attempts = 0 WHERE id = ?').run(slot.id);
-        codesFound++;
-      }
+      codesFound += storeCodeForMailbox(db, mailbox.id, { code, from: msg.from, subject: msg.subject, receivedAt: msg.internalDate, now });
     }
     db.prepare(`UPDATE mailboxes SET last_sync = ?, status = 'active', last_error = NULL WHERE id = ?`).run(now, mailbox.id);
-    if (codesFound) console.log(`[IMAP] ${codesFound} new code(s) <- ${mailbox.email}`);
+    if (codesFound) console.log(`[IMAP] ${codesFound} new code(s) for mailbox ${mailbox.id}`);
   } catch (err) {
-    console.error(`[IMAP] poll error for ${mailbox.email}:`, String(err?.message || err).slice(0, 120));
+    console.error(`[IMAP] poll error for mailbox ${mailbox.id}:`, String(err?.message || err).slice(0, 120));
     db.prepare(`UPDATE mailboxes SET last_error = ?, status = 'error' WHERE id = ?`).run(friendlyImapError(err).slice(0, 200), mailbox.id);
   }
 }
 
-/** Called every 60s. Reads every mailbox connected with an app password. */
+/** Called every 30s (server.js). Reads every mailbox connected with an app password. */
 export async function pollImapMailboxes(db) {
   if (polling) return; // previous round still running
   polling = true;

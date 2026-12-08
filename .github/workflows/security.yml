@@ -6,76 +6,86 @@ on:
   pull_request:
     branches: [ main, master ]
   schedule:
-    # Run weekly on Monday at 08:00 UTC to catch newly disclosed CVEs
+    # Weekly on Monday 08:00 UTC to catch newly disclosed CVEs
     - cron: '0 8 * * 1'
+
+permissions:
+  contents: read
 
 jobs:
   audit:
     name: Dependency Audit (npm audit)
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: |
+            backend/package-lock.json
+            qa/package-lock.json
+      - name: Install backend (production deps only)
+        working-directory: backend
+        run: npm ci --omit=dev
+      - name: Audit backend production dependencies
+        working-directory: backend
+        run: npm audit --omit=dev --audit-level=high
+      - name: Install QA runner
+        working-directory: qa
+        run: npm ci
+      - name: Audit QA runner
+        working-directory: qa
+        run: npm audit --audit-level=high
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+  lint:
+    name: Static Analysis (ESLint + eslint-plugin-security)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'npm'
           cache-dependency-path: backend/package-lock.json
-
-      - name: Install dependencies
+      - name: Install
         working-directory: backend
-        run: npm ci --omit=dev
-
-      - name: Run npm audit
+        run: npm ci
+      - name: Syntax check every backend and QA file
+        run: |
+          for f in backend/src/*.js qa/*.js; do node --check "$f"; done
+      - name: ESLint
         working-directory: backend
-        # Fail on high or critical severity vulnerabilities
-        run: npm audit --audit-level=high
+        run: npm run lint
+
+  test:
+    name: Tests (node:test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+      - name: Install
+        working-directory: backend
+        run: npm ci
+      - name: Run tests
+        working-directory: backend
+        run: npm test
 
   secret-scan:
     name: Secret Scanning (gitleaks)
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # full history so gitleaks can scan all commits
-
-      - name: Run gitleaks
-        uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # gitleaks will fail the job if any secrets are detected in commits
-
-  lint:
-    name: Static Analysis
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: backend/package-lock.json
-
-      - name: Install dependencies
-        working-directory: backend
-        run: npm ci
-
-      - name: Check for hardcoded secrets patterns
-        working-directory: backend
-        run: |
-          # Fail if any JS file contains common secret patterns
-          if grep -rn --include="*.js" \
-            -e "password\s*=\s*['\"][^'\"]\+['\"]" \
-            -e "secret\s*=\s*['\"][^'\"]\+['\"]" \
-            -e "api_key\s*=\s*['\"][^'\"]\+['\"]" \
-            src/ 2>/dev/null | grep -v "test\|example\|placeholder\|your-"; then
-            echo "::error::Possible hardcoded secret found — review the matches above"
-            exit 1
-          fi
-          echo "No hardcoded secret patterns detected."
+          # Required for repositories owned by an organization (free for personal repos):
+          # https://github.com/gitleaks/gitleaks-action#usage
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_CONFIG: .gitleaks.toml

@@ -5,8 +5,8 @@
  * so Outlook / Hotmail / Live mailboxes connect with OAuth instead.
  * Disabled until MS_CLIENT_ID / MS_CLIENT_SECRET / MS_REDIRECT_URI are set.
  */
-import { randomUUID } from 'node:crypto';
 import { extractCode } from './extract.js';
+import { storeCodeForMailbox } from './codes.js';
 import { encryptPassword, decryptPassword } from './crypto-utils.js';
 
 const env = (k) => (process.env[k] || '').trim();
@@ -99,19 +99,13 @@ async function pollOne(db, mb) {
       if (!code) continue;
       const msgTs = Math.floor(new Date(m.receivedDateTime).getTime() / 1000) || now;
       const from = String(m.from?.emailAddress?.address || '').toLowerCase();
-      for (const slot of db.prepare('SELECT id FROM slots WHERE mailbox_id = ?').all(mb.id)) {
-        if (db.prepare('SELECT id FROM codes WHERE slot_id = ? AND code = ? AND received_at > ?').get(slot.id, code, now - 600)) continue;
-        db.prepare(`INSERT INTO codes (id, slot_id, code, email_from, email_subj, received_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-          .run(randomUUID(), slot.id, code, from.slice(0, 200), subject.slice(0, 200), Math.min(now, msgTs), now + 10 * 60);
-        db.prepare('UPDATE slots SET code_attempts = 0 WHERE id = ?').run(slot.id);
-        found++;
-      }
+      found += storeCodeForMailbox(db, mb.id, { code, from, subject, receivedAt: msgTs, now });
     }
     db.prepare(`UPDATE mailboxes SET ms_last_sync_ts = ?, last_sync = ?, status = 'active', last_error = NULL WHERE id = ?`).run(now, now, mb.id);
-    if (found) console.log(`[Outlook] ${found} new code(s) <- ${mb.email}`);
+    if (found) console.log(`[Outlook] ${found} new code(s) for mailbox ${mb.id}`);
   } catch (err) {
     const revoked = err.code === 'invalid_grant';
-    console.error(`[Outlook] poll error for ${mb.email}:`, String(err.message || err).slice(0, 120));
+    console.error(`[Outlook] poll error for mailbox ${mb.id}:`, String(err.message || err).slice(0, 120));
     db.prepare(`UPDATE mailboxes SET last_error = ?, status = 'error' WHERE id = ?`)
       .run(revoked ? 'انتهى ربط Outlook. أعد الربط من جديد.' : 'تعذّر الاتصال بـ Outlook مؤقتاً.', mb.id);
   }

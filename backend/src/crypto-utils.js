@@ -1,55 +1,74 @@
 /**
- * crypto-utils.js — AES-256-CBC encrypt/decrypt for IMAP passwords
- * Key: IMAP_ENCRYPT_KEY env var (required, 64 hex chars = 32 bytes)
+ * crypto-utils.js — encryption at rest for mailbox passwords and OAuth refresh tokens
+ * Key: IMAP_ENCRYPT_KEY env var (required, exactly 64 hex chars = 32 bytes)
  *
- * F-07: hardcoded fallback key removed. IMAP_ENCRYPT_KEY must be set in Railway
- * environment variables. Generate a key with:
+ * M-05: new values are written with AES-256-GCM (authenticated — tampering with the
+ * ciphertext is detected). Values written by the previous AES-256-CBC scheme are
+ * still readable, as is legacy plaintext, so no migration is required:
+ *
+ *   GCM:  "<iv 12B hex>:<tag 16B hex>:<ciphertext hex>"   (3 parts, iv = 24 hex chars)
+ *   CBC:  "<iv 16B hex>:<ciphertext hex>"                 (2 parts, iv = 32 hex chars)
+ *   else: returned unchanged (legacy plaintext)
+ *
+ * F-07: no fallback key. loadKey() is called once at boot by server.js so a missing or
+ * malformed key stops the process at startup, never in the middle of a request.
+ * Generate a key with:
  *   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
  */
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
-function getKey() {
-  const hexKey = process.env.IMAP_ENCRYPT_KEY;
-  if (!hexKey || hexKey.length !== 64) {
-    // F-07: fail fast — no silent fallback to a predictable key
-    console.error('[FATAL] IMAP_ENCRYPT_KEY env var is missing or invalid (must be 64 hex chars = 32 bytes)');
+const KEY_HEX = /^[0-9a-f]{64}$/i;
+let cachedKey = null;
+
+export function isValidKeyHex(hex) {
+  return typeof hex === 'string' && KEY_HEX.test(hex);
+}
+
+/** Validate IMAP_ENCRYPT_KEY and cache it. Exits the process when invalid. */
+export function loadKey() {
+  const hexKey = process.env.IMAP_ENCRYPT_KEY || '';
+  if (!isValidKeyHex(hexKey)) {
+    console.error('[FATAL] IMAP_ENCRYPT_KEY env var is missing or invalid (must be exactly 64 hex characters = 32 bytes)');
     console.error('[FATAL] Generate one with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"');
     process.exit(1);
   }
-  return Buffer.from(hexKey, 'hex');
+  cachedKey = Buffer.from(hexKey, 'hex');
+  return cachedKey;
 }
 
-/**
- * Encrypt plaintext password → "iv:ciphertext" (both hex)
- */
+function getKey() {
+  return cachedKey || loadKey();
+}
+
+/** Encrypt plaintext → "iv:tag:ciphertext" (hex, AES-256-GCM) */
 export function encryptPassword(plaintext) {
   const key = getKey();
-  const iv = randomBytes(16);
-  const cipher = createCipheriv('aes-256-cbc', key, iv);
-  const encrypted = Buffer.concat([
-    cipher.update(String(plaintext), 'utf8'),
-    cipher.final()
-  ]);
-  return `${iv.toString('hex')}:${encrypted.toString('hex')}`;
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(String(plaintext), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
 }
 
 /**
- * Decrypt "iv:ciphertext" → plaintext password
- * Returns the input unchanged if it doesn't look like our format (legacy plaintext)
+ * Decrypt a stored value. Handles GCM (current), CBC (previous) and plaintext (legacy).
+ * Returns '' when the value looks encrypted but cannot be decrypted/authenticated.
  */
 export function decryptPassword(stored) {
-  if (!stored || !stored.includes(':')) return stored; // legacy plaintext — pass through
-  const colonIdx = stored.indexOf(':');
-  const ivHex  = stored.slice(0, colonIdx);
-  const ctHex  = stored.slice(colonIdx + 1);
-  if (ivHex.length !== 32) return stored; // not our format
+  if (typeof stored !== 'string' || !stored.includes(':')) return stored; // legacy plaintext
+  const parts = stored.split(':');
   try {
-    const key = getKey();
-    const iv  = Buffer.from(ivHex, 'hex');
-    const ct  = Buffer.from(ctHex, 'hex');
-    const decipher = createDecipheriv('aes-256-cbc', key, iv);
-    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+    if (parts.length === 3 && parts[0].length === 24 && parts[1].length === 32 && parts.every(p => /^[0-9a-f]*$/i.test(p))) {
+      const decipher = createDecipheriv('aes-256-gcm', getKey(), Buffer.from(parts[0], 'hex'));
+      decipher.setAuthTag(Buffer.from(parts[1], 'hex'));
+      return Buffer.concat([decipher.update(Buffer.from(parts[2], 'hex')), decipher.final()]).toString('utf8');
+    }
+    if (parts.length === 2 && parts[0].length === 32 && parts.every(p => /^[0-9a-f]*$/i.test(p))) {
+      const decipher = createDecipheriv('aes-256-cbc', getKey(), Buffer.from(parts[0], 'hex'));
+      return Buffer.concat([decipher.update(Buffer.from(parts[1], 'hex')), decipher.final()]).toString('utf8');
+    }
   } catch {
-    return ''; // decryption failed — do not expose ciphertext
+    return ''; // decryption/authentication failed — never expose ciphertext
   }
+  return stored; // not our format — legacy plaintext that happens to contain ':'
 }

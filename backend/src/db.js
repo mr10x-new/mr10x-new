@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, accessSync, constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -9,7 +9,16 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // (RAILWAY_VOLUME_MOUNT_PATH is injected by Railway); otherwise fall back
 // to the in-image ./data dir. This keeps all data across redeploys.
 const DATA_DIR = process.env.RAILWAY_VOLUME_MOUNT_PATH || join(__dirname, '../../data');
-mkdirSync(DATA_DIR, { recursive: true });
+try {
+  mkdirSync(DATA_DIR, { recursive: true });
+  accessSync(DATA_DIR, constants.W_OK);
+} catch (e) {
+  // M-08: the container runs as the unprivileged `node` user; a volume mounted
+  // root-only shows up here as a clear message instead of a cryptic SQLite error.
+  console.error(`[FATAL] data directory ${DATA_DIR} is not writable (${e.code || e.message}). ` +
+    'Check the volume mount permissions for the `node` user.');
+  process.exit(1);
+}
 
 const db = new Database(join(DATA_DIR, 'mr10x.db'));
 db.pragma('journal_mode = WAL');
@@ -113,6 +122,9 @@ migrate(`ALTER TABLE sellers ADD COLUMN subscription_expires_at INTEGER DEFAULT 
 migrate(`ALTER TABLE sellers ADD COLUMN plan_type TEXT DEFAULT 'plan2'`);
 migrate(`ALTER TABLE sellers ADD COLUMN trial_links_created INTEGER DEFAULT 0`);
 migrate(`ALTER TABLE email_verifications ADD COLUMN plan_type TEXT DEFAULT 'plan2'`);
+// H-06 / M-06: per-record counters — resends and wrong-code attempts
+migrate(`ALTER TABLE email_verifications ADD COLUMN resend_count INTEGER DEFAULT 0`);
+migrate(`ALTER TABLE email_verifications ADD COLUMN attempts INTEGER DEFAULT 0`);
 
 // F-03: separate api_token column so the seller's UUID is not used as auth token
 migrate(`ALTER TABLE sellers ADD COLUMN api_token TEXT`);
@@ -124,6 +136,18 @@ const fillToken = db.prepare("UPDATE sellers SET api_token = ? WHERE id = ?");
 for (const s of sellersWithoutToken) {
   fillToken.run(randomUUID(), s.id);
 }
+
+// H-02: seller sessions — random 32-byte tokens with an expiry, replacing the
+// permanent api_token as the bearer credential. Deleting a seller cascades.
+db.exec(`CREATE TABLE IF NOT EXISTS sessions (
+  token      TEXT PRIMARY KEY,
+  seller_id  TEXT NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  last_used  INTEGER NOT NULL
+)`);
+migrate(`CREATE INDEX IF NOT EXISTS idx_sessions_seller ON sessions(seller_id)`);
+db.prepare('DELETE FROM sessions WHERE expires_at < unixepoch()').run();
 
 // F-05: per-user salt for password hashing
 migrate(`ALTER TABLE sellers ADD COLUMN salt TEXT DEFAULT NULL`);
@@ -137,6 +161,7 @@ migrate(`ALTER TABLE slots ADD COLUMN account_password_encrypted INTEGER DEFAULT
 // F-09: indexes for high-frequency lookups
 migrate(`CREATE UNIQUE INDEX IF NOT EXISTS idx_slots_token ON slots(token)`);
 migrate(`CREATE INDEX IF NOT EXISTS idx_codes_slot_id ON codes(slot_id)`);
+migrate(`CREATE INDEX IF NOT EXISTS idx_codes_expires ON codes(expires_at)`);
 
 // Webhook forwarding — each mailbox gets a unique inbound token
 migrate(`ALTER TABLE mailboxes ADD COLUMN webhook_token TEXT`);
@@ -150,14 +175,15 @@ for (const m of mailboxesWithoutToken) {
 }
 
 // Gmail OAuth2 — ربط مباشر بدون إعداد يدوي
-try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_refresh_token TEXT DEFAULT NULL`); } catch {}
-try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_access_token  TEXT DEFAULT NULL`); } catch {}
-try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_token_expiry  INTEGER DEFAULT NULL`); } catch {}
-try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_last_sync_ts  INTEGER DEFAULT NULL`); } catch {}
-try { db.exec(`ALTER TABLE mailboxes ADD COLUMN gmail_email         TEXT DEFAULT NULL`); } catch {}
+// L-06: same idempotent migrate() helper as everywhere else (logs unexpected errors)
+migrate(`ALTER TABLE mailboxes ADD COLUMN gmail_refresh_token TEXT DEFAULT NULL`);
+migrate(`ALTER TABLE mailboxes ADD COLUMN gmail_access_token  TEXT DEFAULT NULL`);
+migrate(`ALTER TABLE mailboxes ADD COLUMN gmail_token_expiry  INTEGER DEFAULT NULL`);
+migrate(`ALTER TABLE mailboxes ADD COLUMN gmail_last_sync_ts  INTEGER DEFAULT NULL`);
+migrate(`ALTER TABLE mailboxes ADD COLUMN gmail_email         TEXT DEFAULT NULL`);
 // Outlook (Microsoft OAuth)
 for (const c of ['ms_refresh_token TEXT', 'ms_access_token TEXT', 'ms_token_expiry INTEGER', 'ms_last_sync_ts INTEGER', 'ms_email TEXT', 'provider TEXT']) {
-  try { db.exec(`ALTER TABLE mailboxes ADD COLUMN ${c} DEFAULT NULL`); } catch {}
+  migrate(`ALTER TABLE mailboxes ADD COLUMN ${c} DEFAULT NULL`);
 }
 
 // F-11: clean up stale verification and reset records (older than 24h past expiry)

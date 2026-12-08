@@ -1,0 +1,16 @@
+# gitleaks configuration (H-08). Extends the default ruleset; the allowlist only
+# covers values that are provably placeholders or test fixtures.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Documented placeholders and test fixtures"
+paths = [
+  '''\.env\.example$''',
+  '''backend/test/.*\.test\.js$''',
+  '''backend/test/helpers\.js$''',
+]
+regexes = [
+  '''not-real''',
+  '''PLACEHOLDER''',
+]

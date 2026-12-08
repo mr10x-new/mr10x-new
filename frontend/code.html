@@ -582,9 +582,9 @@
 
 <div id="toast">تم النسخ ✓</div>
 
-<script>window.MR10X_API = 'https://mr10x.co';</script>
 <script>
-const API = window.MR10X_API || 'https://mr10x-production.up.railway.app';
+// L-11: same origin — works on production, staging and preview deployments alike
+const API = '';
 const params = new URLSearchParams(location.search);
 const TOKEN = params.get('t');
 

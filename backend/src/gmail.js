@@ -14,7 +14,8 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { extractCode } from './extract.js';
-import { randomUUID } from 'node:crypto';
+import { decryptPassword } from './crypto-utils.js';
+import { storeCodeForMailbox } from './codes.js';
 
 // ── Env helpers ───────────────────────────────────────────────────────────────
 // Trim stray whitespace/newlines from OAuth env vars. A trailing space or \n in
@@ -32,7 +33,12 @@ const GMAIL_SCOPES = [
 ].join(' ');
 
 // ── State signing ─────────────────────────────────────────────────────────────
-const SECRET = () => process.env.SECRET || 'mr10x';
+// H-01: no fallback — server.js refuses to start without a strong SECRET.
+const SECRET = () => {
+  const s = process.env.SECRET || '';
+  if (s.length < 32) throw new Error('SECRET not configured');
+  return s;
+};
 
 export function makeOAuthState(mailboxId, sellerId) {
   const ts = Date.now();
@@ -129,7 +135,8 @@ export async function ensureFreshToken(db, mailbox) {
   // Need to refresh
   if (!mailbox.gmail_refresh_token) return null;
   try {
-    const data = await refreshToken(mailbox.gmail_refresh_token);
+    // H-03: stored encrypted (legacy plaintext rows pass through decryptPassword unchanged)
+    const data = await refreshToken(decryptPassword(mailbox.gmail_refresh_token));
     const expiry = now + (data.expires_in || 3600);
     db.prepare(`
       UPDATE mailboxes SET gmail_access_token = ?, gmail_token_expiry = ?, last_error = NULL
@@ -137,7 +144,7 @@ export async function ensureFreshToken(db, mailbox) {
     `).run(data.access_token, expiry, mailbox.id);
     return data.access_token;
   } catch (err) {
-    console.error(`[Gmail] token refresh failed for ${mailbox.email}:`, err.message);
+    console.error(`[Gmail] token refresh failed for mailbox ${mailbox.id}:`, err.message);
     db.prepare(`UPDATE mailboxes SET last_error = ?, status = 'error' WHERE id = ?`)
       .run('Gmail auth error — please reconnect', mailbox.id);
     return null;
@@ -207,6 +214,15 @@ function parseMessage(msg) {
   };
 }
 
+// Human-readable reason for the seller. Never includes provider error payloads.
+export function friendlyGmailError(err) {
+  const m = String(err?.message || err || '').toLowerCase();
+  if (/invalid_grant|unauthorized|401|403|insufficient/.test(m)) return 'انتهى ربط Gmail. أعد الربط من جديد.';
+  if (/429|rate|quota/.test(m)) return 'تجاوزنا حد Gmail مؤقتاً. سنعيد المحاولة تلقائياً.';
+  if (/timeout|etimedout|econnreset|enotfound|fetch failed/.test(m)) return 'تعذّر الاتصال بـ Gmail مؤقتاً.';
+  return 'تعذّر قراءة البريد من Gmail مؤقتاً.';
+}
+
 // ── Main polling function ─────────────────────────────────────────────────────
 /**
  * Called by setInterval every 60s.
@@ -260,29 +276,8 @@ export async function pollGmailMailboxes(db) {
           const code = extractCode(subject, body);
           if (!code) continue;
 
-          // Find slots linked to this mailbox
-          const slots = db.prepare('SELECT * FROM slots WHERE mailbox_id = ?').all(mailbox.id);
-          for (const slot of slots) {
-            const exists = db.prepare(
-              'SELECT id FROM codes WHERE slot_id = ? AND code = ? AND received_at > ?'
-            ).get(slot.id, code, now - 60);
-            if (exists) continue;
-
-            db.prepare(`
-              INSERT INTO codes (id, slot_id, code, email_from, email_subj, received_at, expires_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?)
-            `).run(
-              randomUUID(),
-              slot.id,
-              code,
-              from.toLowerCase().slice(0, 200),
-              subject.slice(0, 200),
-              Math.min(now, internalDate || now), // the email's own time, so the newest email wins
-              now + 10 * 60
-            );
-            db.prepare('UPDATE slots SET code_attempts = 0 WHERE id = ?').run(slot.id);
-            codesFound++;
-          }
+          // the email's own time is kept as received_at so the newest email wins
+          codesFound += storeCodeForMailbox(db, mailbox.id, { code, from, subject, receivedAt: internalDate, now });
         } catch (msgErr) {
           console.error(`[Gmail] error fetching message ${msgId}:`, msgErr.message);
         }
@@ -296,12 +291,13 @@ export async function pollGmailMailboxes(db) {
         WHERE id = ?
       `).run(now, now, mailbox.id);
 
-      if (codesFound) console.log(`[Gmail] 🔑 ${codesFound} أكواد جديدة ← ${mailbox.email}`);
+      if (codesFound) console.log(`[Gmail] ${codesFound} new code(s) for mailbox ${mailbox.id}`);
 
     } catch (err) {
-      console.error(`[Gmail] poll error for ${mailbox.email}:`, err.message);
+      console.error(`[Gmail] poll error for mailbox ${mailbox.id}:`, String(err?.message || err).slice(0, 160));
+      // L-08: the seller sees a friendly reason, never Google's raw error JSON
       db.prepare(`UPDATE mailboxes SET last_error = ?, status = 'error' WHERE id = ?`)
-        .run(err.message.slice(0, 200), mailbox.id);
+        .run(friendlyGmailError(err), mailbox.id);
     }
   }
 }

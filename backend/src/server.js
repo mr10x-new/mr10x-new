@@ -7,9 +7,10 @@ import { join, dirname } from 'node:path';
 import db from './db.js';
 import { pollAll } from './poller.js';
 import { guessHost, isSafeImapHost, testConnection as testImap, packPassword, friendlyImapError, pollImapMailboxes, IMAP_MARK } from './imap.js';
-import { encryptPassword, decryptPassword } from './crypto-utils.js';
+import { encryptPassword, decryptPassword, loadKey } from './crypto-utils.js';
 import { outlookEnabled, getOutlookAuthUrl, exchangeOutlookCode, getOutlookAddress, storeOutlookTokens, pollOutlookMailboxes } from './outlook.js';
 import { extractCode } from './extract.js';
+import { storeCodeForMailbox, purgeExpiredCodes } from './codes.js';
 import {
   gmailEnabled, makeOAuthState, parseOAuthState,
   getAuthUrl, exchangeCode, getGmailAddress,
@@ -22,6 +23,30 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // ─── CORS ─────────────────────────────────────────────────────────────────────
 const CORS_ORIGIN = process.env.CORS_ORIGIN;
 const app = express();
+
+// ─── C-02: async-safe routing ─────────────────────────────────────────────────
+// Express 4 does not catch rejected promises from async handlers; an unhandled
+// rejection would kill the process. Every route registered through app.<verb>()
+// is wrapped so thrown/rejected errors reach the error middleware instead.
+function wrapAsync(h) {
+  if (typeof h !== 'function' || h.length === 4) return h; // leave error handlers alone
+  return function wrapped(req, res, next) {
+    try {
+      const out = h(req, res, next);
+      if (out && typeof out.catch === 'function') out.catch(next);
+    } catch (e) { next(e); }
+  };
+}
+for (const verb of ['get', 'post', 'put', 'patch', 'delete']) {
+  const orig = app[verb].bind(app);
+  app[verb] = (path, ...handlers) => orig(path, ...handlers.map(wrapAsync));
+}
+
+// Input helpers: user-supplied values must be strings of bounded length.
+// Anything else (arrays, objects, numbers) becomes '' so it fails validation
+// instead of throwing deep inside a handler.
+const str = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
+const strOpt = (v, max = 200) => (v === undefined ? undefined : str(v, max));
 // N-02: trust the first hop proxy so req.ip gives the real client IP
 // (prevents X-Forwarded-For spoofing on Railway / reverse proxies)
 app.set('trust proxy', 1);
@@ -40,7 +65,10 @@ app.use((req, res, next) => {
   res.removeHeader('X-Powered-By');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('X-XSS-Protection', '1; mode=block');
+  // L-03: X-XSS-Protection is obsolete (and harmful in old browsers); HSTS added.
+  // CSP keeps 'unsafe-inline' for now: every page uses inline scripts/styles and
+  // moving to nonces needs a templating step — tracked as follow-up work.
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
   res.setHeader('Content-Security-Policy',
@@ -59,24 +87,29 @@ app.get('/admin', (req, res) => {
   res.sendFile(join(__dirname, '../../frontend/admin.html'));
 });
 
-// F-06: /go-admin now issues a session token instead of echoing the password in the URL
-// X-05: changed from GET to POST so credentials are in the request body, not the URL/query
-// (GET params appear in Railway access logs, server logs, and browser history)
-// F-01: return JSON token instead of redirect — prevents session token appearing in server logs
-app.post('/go-admin', (req, res) => {
-  const { email, pass } = req.body || {};
-  const ADMIN_EMAIL_ENV = process.env.ADMIN_EMAIL || '';
-  if (!safeCompare(pass || '', ADMIN_PASS)) return res.status(401).json({ error: 'Unauthorized' });
-  if (ADMIN_EMAIL_ENV && (!email || email.toLowerCase() !== ADMIN_EMAIL_ENV.toLowerCase()))
-    return res.status(401).json({ error: 'Unauthorized' });
-  const sessionToken = createAdminSession();
-  // Return token as JSON — client stores it and navigates to /admin itself
-  res.json({ token: sessionToken });
-});
+// C-04: the legacy POST /go-admin login (unused by the frontend) was removed — it
+// accepted the admin password without the rate limit that /api/admin/login enforces.
 
-app.use(express.static(join(__dirname, '../../frontend'), { dotfiles: 'allow' }));
+// M-09: dotfiles are only served from /.well-known (Apple Pay / ACME verification);
+// everything else that starts with a dot under frontend/ is invisible.
+const FRONTEND_DIR = join(__dirname, '../../frontend');
+app.use('/.well-known', express.static(join(FRONTEND_DIR, '.well-known'), { dotfiles: 'allow', index: false }));
+app.use(express.static(FRONTEND_DIR, { dotfiles: 'ignore' }));
 
 const PORT = process.env.PORT || 4000;
+
+// ─── Startup configuration checks (fail fast, never fall back to a default) ──
+// H-01: SECRET is the password pepper and the HMAC key for OAuth state. The old
+// `|| 'mr10x'` fallback made both predictable whenever the variable was missing.
+const APP_SECRET = process.env.SECRET || '';
+if (APP_SECRET.length < 32) {
+  console.error('[FATAL] SECRET environment variable is missing or shorter than 32 characters.');
+  console.error('[FATAL] Generate one with: openssl rand -hex 32');
+  process.exit(1);
+}
+
+// M-05: validate IMAP_ENCRYPT_KEY now (exit 1 if invalid) instead of inside a request
+loadKey();
 
 // ─── Utils ────────────────────────────────────────────────────────────────────
 // F-04: PBKDF2-SHA256 password hashing (memory-hard, GPU-resistant)
@@ -90,11 +123,11 @@ const PBKDF2_KEYLEN = 32; // 32 bytes = 64 hex chars
  */
 function hashPw(pw, salt) {
   if (salt) {
-    const pepper = process.env.SECRET || 'mr10x';
+    const pepper = APP_SECRET;
     return pbkdf2Sync(pw + pepper, salt, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, 'sha256').toString('hex');
   }
   // legacy (no salt): SHA-256 for checking old unsalted accounts before migration
-  return createHash('sha256').update(pw + (process.env.SECRET || 'mr10x')).digest('hex');
+  return createHash('sha256').update(pw + APP_SECRET).digest('hex');
 }
 
 /**
@@ -103,7 +136,7 @@ function hashPw(pw, salt) {
  */
 function hashPwLegacy(pw, salt) {
   return createHash('sha256')
-    .update(salt + pw + (process.env.SECRET || 'mr10x'))
+    .update(salt + pw + APP_SECRET)
     .digest('hex');
 }
 
@@ -146,14 +179,44 @@ setInterval(() => {
   for (const [k, v] of rateLimitStore) {
     if (v.resetAt < now) rateLimitStore.delete(k);
   }
-}, 5 * 60_000);
+}, 5 * 60_000).unref();
 
 // ─── Auth middleware (F-03: use api_token, F-07: subscription check) ──────────
+// H-02: seller sessions (30 days, sliding) — see db.js `sessions`
+const SESSION_TTL_SEC = 30 * 86400;
+const SESSION_RENEW_BELOW_SEC = 15 * 86400; // extend when less than this remains
+
+function createSellerSession(sellerId) {
+  const token = randomBytes(32).toString('hex');
+  const now = Math.floor(Date.now() / 1000);
+  db.prepare('INSERT INTO sessions (token, seller_id, created_at, expires_at, last_used) VALUES (?, ?, ?, ?, ?)')
+    .run(token, sellerId, now, now + SESSION_TTL_SEC, now);
+  return token;
+}
+function revokeAllSessions(sellerId) {
+  db.prepare('DELETE FROM sessions WHERE seller_id = ?').run(sellerId);
+}
+setInterval(() => {
+  try { db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Math.floor(Date.now() / 1000)); } catch {}
+}, 60 * 60_000).unref();
+
 function authMiddleware(req, res, next) {
-  const token = req.headers.authorization?.replace('Bearer ', '');
-  if (!token) return res.status(401).json({ error: 'Unauthorized' });
-  const seller = db.prepare('SELECT * FROM sellers WHERE api_token = ?').get(token);
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!/^[a-f0-9]{64}$/.test(token)) return res.status(401).json({ error: 'Unauthorized' });
+  const now = Math.floor(Date.now() / 1000);
+  const seller = db.prepare(`
+    SELECT s.*, sess.expires_at AS _sess_expires FROM sessions sess
+    JOIN sellers s ON s.id = sess.seller_id
+    WHERE sess.token = ? AND sess.expires_at > ?`).get(token, now);
   if (!seller) return res.status(401).json({ error: 'انتهت الجلسة، سجّل الدخول من جديد' });
+  if (seller._sess_expires - now < SESSION_RENEW_BELOW_SEC) {
+    db.prepare('UPDATE sessions SET expires_at = ?, last_used = ? WHERE token = ?').run(now + SESSION_TTL_SEC, now, token);
+  } else {
+    db.prepare('UPDATE sessions SET last_used = ? WHERE token = ?').run(now, token);
+  }
+  delete seller._sess_expires;
+  req.sessionToken = token;
   if (seller.status === 'pending')  return res.status(403).json({ error: 'pending' });
   if (seller.status === 'rejected') return res.status(403).json({ error: 'rejected' });
   // F-07: enforce subscription expiry
@@ -197,7 +260,7 @@ setInterval(() => {
   for (const [k, v] of adminSessions) {
     if (v.expiresAt < now) adminSessions.delete(k);
   }
-}, 60 * 60_000);
+}, 60 * 60_000).unref();
 
 function adminMiddleware(req, res, next) {
   // F-01: Accept session token from Authorization header ONLY: "AdminSession <token>"
@@ -220,12 +283,21 @@ app.post('/api/admin/login', (req, res) => {
   if (!rateLimit(`admin-login:${ip}`, 5, 15 * 60_000)) {
     return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
   }
-  const { password } = req.body || {};
-  if (!safeCompare(password || '', ADMIN_PASS))
+  const password = str(req.body?.password, 512);
+  if (!safeCompare(password, ADMIN_PASS))
     return res.status(401).json({ error: 'Invalid password' });
   const token = createAdminSession();
   res.json({ token, expiresIn: 8 * 3600 });
 });
+
+// C-03: a display name is 2–60 printable characters, no markup/quotes/control chars.
+function isSafeName(name) {
+  if (typeof name !== 'string') return false;
+  const n = name.trim();
+  if (n.length < 2 || n.length > 60) return false;
+  // eslint-disable-next-line no-control-regex
+  return !/[<>"'`\\\u0000-\u001f\u007f]/.test(n);
+}
 
 // ─── HTML escaping (N-06) ─────────────────────────────────────────────────────
 function escapeHtml(str) {
@@ -243,7 +315,11 @@ const MAILJET_SECRET_KEY = process.env.MAILJET_SECRET_KEY;
 const MAILJET_FROM_EMAIL = process.env.MAILJET_FROM_EMAIL || 'noreply@mr10x.app';
 const MAILJET_FROM_NAME  = 'Mr10x';
 
+// Tests: MAIL_DRY_RUN=1 records outgoing mail instead of contacting a provider.
+export const sentMail = [];
+
 async function sendEmail({ to, subject, html }) {
+  if (process.env.MAIL_DRY_RUN === '1') { sentMail.push({ to, subject, html }); return; }
   // Try Mailjet first
   if (MAILJET_API_KEY && MAILJET_SECRET_KEY) {
     try {
@@ -361,14 +437,43 @@ async function sendVerificationEmail(toEmail, toName, code) {
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 // POST /api/register — إرسال كود التحقق على الإيميل
 app.post('/api/register', async (req, res) => {
-  const { name, email, password, phone, plan_type } = req.body || {};
+  const b = req.body || {};
+  const name = str(b.name, 200).trim(), email = str(b.email, 254).trim(), password = str(b.password, 256);
+  const phone = str(b.phone, 32), plan_type = str(b.plan_type, 16);
   if (!name || !email || !password) return res.status(400).json({ error: 'عبّ جميع الخانات المطلوبة' });
+  // C-03: display names are shown in the admin panel and in emails — keep them
+  // short and free of markup/quote characters (defence in depth next to escaping).
+  if (!isSafeName(name)) return res.status(400).json({ error: 'الاسم يجب أن يكون بين 2 و60 حرفاً بدون رموز مثل < > " \' ` \\' });
   // N-07: enforce minimum password length consistently (matches /api/reset-password)
   if (password.length < 6) return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' });
   // B-06: validate email format before hitting the DB
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'صيغة البريد الإلكتروني غير صحيحة' });
-  const existing = db.prepare('SELECT id FROM sellers WHERE email = ?').get(email.toLowerCase());
-  if (existing) return res.status(409).json({ error: 'البريد الإلكتروني مسجّل مسبقاً، سجّل الدخول' });
+  // H-06: every accepted registration sends an email — cap per IP and per address
+  // so the endpoint cannot be used to flood a mailbox or burn the mail quota.
+  if (!rateLimit(`register-ip:${req.ip}`, 20, 60 * 60_000) ||
+      !rateLimit(`register-email:${email.toLowerCase()}`, 3, 60 * 60_000)) {
+    return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
+  }
+  // M-07: an address that already has an account gets the SAME response as a new
+  // one (so the endpoint cannot be used to enumerate accounts). The owner receives
+  // a "you already have an account" email instead of a verification code; the
+  // returned verifyId is opaque and matches no record. Attacker-supplied fields
+  // (name, password) are never used.
+  const existing = db.prepare('SELECT id, name FROM sellers WHERE email = ?').get(email.toLowerCase());
+  if (existing) {
+    sendEmail({
+      to: email.toLowerCase(),
+      subject: 'لديك حساب بالفعل في Mr10x',
+      html: `
+        <div dir="rtl" style="font-family: Arial, sans-serif; max-width: 480px; margin: auto;">
+          <h2 style="color: #7c3aed;">مرحباً ${escapeHtml(existing.name)} 👋</h2>
+          <p>وصلنا طلب تسجيل جديد بهذا البريد، لكن لديك حساب بالفعل في <strong>Mr10x</strong>.</p>
+          <p>سجّل الدخول مباشرةً، وإذا نسيت كلمة المرور استخدم «نسيت كلمة المرور» في صفحة الدخول.</p>
+          <p style="color: #888; font-size: 12px;">إذا لم تطلب هذا، تجاهل هذه الرسالة — لم يتغيّر شيء في حسابك.</p>
+        </div>`,
+    }).catch(err => console.error('[MAIL ERROR] existing-account notice:', err.message));
+    return res.json({ verify: true, verifyId: randomUUID() });
+  }
 
   const validPlan = ['plan1', 'plan2', 'plan3'].includes(plan_type) ? plan_type : 'plan2';
 
@@ -402,7 +507,7 @@ app.post('/api/register', async (req, res) => {
 
 // POST /api/verify-email — تأكيد الكود وإنشاء الحساب
 app.post('/api/verify-email', (req, res) => {
-  const { verifyId, code } = req.body || {};
+  const verifyId = str(req.body?.verifyId, 64), code = str(req.body?.code, 16);
   if (!verifyId || !code) return res.status(400).json({ error: 'Missing fields' });
 
   // X-03: rate limit — 10 attempts per 15 minutes per IP to prevent OTP brute-force
@@ -418,8 +523,20 @@ app.post('/api/verify-email', (req, res) => {
     db.prepare('DELETE FROM email_verifications WHERE id = ?').run(verifyId);
     return res.status(400).json({ error: 'انتهت صلاحية الكود، أعد التسجيل' });
   }
+  // M-06: at most 5 wrong codes per signup — then the record is discarded
+  const MAX_VERIFY_ATTEMPTS = 5;
+  if ((record.attempts || 0) >= MAX_VERIFY_ATTEMPTS) {
+    db.prepare('DELETE FROM email_verifications WHERE id = ?').run(verifyId);
+    return res.status(400).json({ error: 'تجاوزت عدد المحاولات، أعد التسجيل' });
+  }
   if (!safeCompare(String(code).trim(), record.code)) {
-    return res.status(400).json({ error: 'الكود غير صحيح' });
+    const attempts = (record.attempts || 0) + 1;
+    if (attempts >= MAX_VERIFY_ATTEMPTS) {
+      db.prepare('DELETE FROM email_verifications WHERE id = ?').run(verifyId);
+      return res.status(400).json({ error: 'تجاوزت عدد المحاولات، أعد التسجيل' });
+    }
+    db.prepare('UPDATE email_verifications SET attempts = ? WHERE id = ?').run(attempts, verifyId);
+    return res.status(400).json({ error: 'الكود غير صحيح', attempts_left: MAX_VERIFY_ATTEMPTS - attempts });
   }
 
   const existing = db.prepare('SELECT id FROM sellers WHERE email = ?').get(record.email);
@@ -465,7 +582,7 @@ app.post('/api/verify-email', (req, res) => {
               </td></tr>
               <!-- Body -->
               <tr><td style="padding:36px 32px;">
-                <div style="font-size:22px;font-weight:800;margin-bottom:12px;">مرحباً، ${record.name} 👋</div>
+                <div style="font-size:22px;font-weight:800;margin-bottom:12px;">مرحباً، ${escapeHtml(record.name)} 👋</div>
                 <p style="color:#8a8898;line-height:1.7;margin:0 0 24px;">
                   تم إنشاء حسابك في Mr10x وتفعيله مباشرةً. بدأت تجربتك المجانية — 7 أيام أو 50 رابط للعملاء (أيّهما أولاً). سجّل الدخول وابدأ فوراً.
                 </p>
@@ -474,8 +591,8 @@ app.post('/api/verify-email', (req, res) => {
                 <table width="100%" cellpadding="0" cellspacing="0" style="background:#1f1f28;border-radius:12px;border:1px solid rgba(255,255,255,0.07);margin-bottom:28px;">
                   <tr><td style="padding:20px 24px;">
                     <div style="color:#8a8898;font-size:12px;font-weight:700;letter-spacing:1px;margin-bottom:12px;">تفاصيل الحساب</div>
-                    <div style="margin-bottom:8px;font-size:14px;"><span style="color:#8a8898;">الاسم: </span>${record.name}</div>
-                    <div style="margin-bottom:8px;font-size:14px;"><span style="color:#8a8898;">البريد: </span>${record.email}</div>
+                    <div style="margin-bottom:8px;font-size:14px;"><span style="color:#8a8898;">الاسم: </span>${escapeHtml(record.name)}</div>
+                    <div style="margin-bottom:8px;font-size:14px;"><span style="color:#8a8898;">البريد: </span>${escapeHtml(record.email)}</div>
                     <div style="font-size:14px;"><span style="color:#8a8898;">الحالة: </span><span style="color:#22c55e;font-weight:700;">نشط — تجربة مجانية</span></div>
                   </td></tr>
                 </table>
@@ -522,13 +639,13 @@ app.post('/api/verify-email', (req, res) => {
     `
   }).catch(err => console.error('Welcome email failed:', err));
 
-  // Return the session token so the dashboard works right after verification
-  res.json({ token: apiToken, name: record.name });
+  // Return a session token so the dashboard works right after verification
+  res.json({ token: createSellerSession(sellerId), name: record.name });
 });
 
 // POST /api/resend-verify — resend the verification code for a pending signup
 app.post('/api/resend-verify', async (req, res) => {
-  const { verifyId } = req.body || {};
+  const verifyId = str(req.body?.verifyId, 64);
   if (!verifyId) return res.status(400).json({ error: 'Missing verifyId' });
   // rate limit — 5 resends per 15 minutes per IP
   const ip = req.ip;
@@ -538,9 +655,10 @@ app.post('/api/resend-verify', async (req, res) => {
   const record = db.prepare('SELECT * FROM email_verifications WHERE id = ?').get(verifyId);
   if (!record) return res.status(404).json({ error: 'انتهت صلاحية الطلب. أعد التسجيل.' });
   if (record.used) return res.status(400).json({ error: 'تم تأكيد هذا الحساب مسبقاً.' });
-  // refresh expiry to 15 min and resend the same code
-  const newExpiry = Math.floor(Date.now() / 1000) + 900;
-  db.prepare('UPDATE email_verifications SET expires_at = ? WHERE id = ?').run(newExpiry, verifyId);
+  if (record.expires_at < Math.floor(Date.now() / 1000)) return res.status(400).json({ error: 'انتهت صلاحية الكود، أعد التسجيل' });
+  // H-06: at most 3 resends per signup, and the original 15-minute window is NOT extended
+  if ((record.resend_count || 0) >= 3) return res.status(429).json({ error: 'تجاوزت عدد مرات إعادة الإرسال. أعد التسجيل من جديد.' });
+  db.prepare('UPDATE email_verifications SET resend_count = COALESCE(resend_count, 0) + 1 WHERE id = ?').run(verifyId);
   try {
     const mailTimeout = new Promise((_, reject) =>
       setTimeout(() => reject(new Error('Email send timed out after 15s')), 15_000)
@@ -561,8 +679,9 @@ app.post('/api/login', (req, res) => {
     return res.status(429).json({ error: 'محاولات دخول كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
   }
 
-  const { email, password } = req.body || {};
-  const seller = db.prepare('SELECT * FROM sellers WHERE email = ?').get(String(email).toLowerCase());
+  const email = str(req.body?.email, 254), password = str(req.body?.password, 256);
+  if (!email || !password) return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
+  const seller = db.prepare('SELECT * FROM sellers WHERE email = ?').get(email.toLowerCase());
 
   if (!seller) return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
 
@@ -597,9 +716,9 @@ app.post('/api/login', (req, res) => {
     db.prepare('UPDATE sellers SET password = ?, salt = ? WHERE id = ?').run(newHash, newSalt, seller.id);
   }
 
-  // F-03: return api_token not seller.id
+  // H-02: a fresh session per login (expires in 30 days, renewed on use)
   res.json({
-    token: seller.api_token,
+    token: createSellerSession(seller.id),
     name: seller.name,
     subscription_expires_at: seller.subscription_expires_at || null,
     plan_type: seller.plan_type || 'plan2'
@@ -608,17 +727,17 @@ app.post('/api/login', (req, res) => {
 
 // POST /api/forgot-password — طلب إعادة تعيين كلمة المرور (F-11, F-13)
 app.post('/api/forgot-password', async (req, res) => {
-  const { email } = req.body || {};
+  const email = str(req.body?.email, 254);
   if (!email) return res.status(400).json({ error: 'أدخل البريد الإلكتروني' });
 
-  // F-13: rate limit by IP — 5 requests per 10 minutes
+  // F-13: rate limit by IP — 5 requests per 10 minutes; H-06: and 3 per address per hour
   // N-02: use req.ip (trust proxy=1 set above) instead of parsing X-Forwarded-For manually
   const ip = req.ip;
-  if (!rateLimit(`fp:${ip}`, 5, 10 * 60_000)) {
+  if (!rateLimit(`fp:${ip}`, 5, 10 * 60_000) || !rateLimit(`fp-email:${email.toLowerCase()}`, 3, 60 * 60_000)) {
     return res.status(429).json({ error: 'طلبات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
   }
 
-  const seller = db.prepare('SELECT * FROM sellers WHERE email = ?').get(String(email).toLowerCase());
+  const seller = db.prepare('SELECT * FROM sellers WHERE email = ?').get(email.toLowerCase());
   // F-11: always return ok; never log email not-found
   if (!seller) return res.json({ ok: true });
 
@@ -663,7 +782,7 @@ app.post('/api/forgot-password', async (req, res) => {
 
 // POST /api/reset-password — تعيين كلمة مرور جديدة (F-05: salt-aware)
 app.post('/api/reset-password', (req, res) => {
-  const { token, password } = req.body || {};
+  const token = str(req.body?.token, 128), password = str(req.body?.password, 256);
   if (!token || !password) return res.status(400).json({ error: 'Missing fields' });
   if (password.length < 6) return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' });
 
@@ -680,7 +799,16 @@ app.post('/api/reset-password', (req, res) => {
     .run(newHash, newSalt, record.email);
   db.prepare('UPDATE password_resets SET used = 1 WHERE token = ?')
     .run(tokenHash);
+  // H-02: a password reset ends every existing session for the account
+  const owner = db.prepare('SELECT id FROM sellers WHERE email = ?').get(record.email);
+  if (owner) revokeAllSessions(owner.id);
 
+  res.json({ ok: true });
+});
+
+// POST /api/logout — end the current session (H-02)
+app.post('/api/logout', authMiddleware, (req, res) => {
+  db.prepare('DELETE FROM sessions WHERE token = ?').run(req.sessionToken);
   res.json({ ok: true });
 });
 
@@ -735,7 +863,7 @@ app.delete('/api/admin/sellers/:id', adminMiddleware, (req, res) => {
 });
 
 app.patch('/api/admin/sellers/:id/subscription', adminMiddleware, (req, res) => {
-  const { expires_at } = req.body || {};
+  const expires_at = str(req.body?.expires_at, 64);
   let ts = null;
   if (expires_at) {
     const parsed = new Date(expires_at).getTime();
@@ -763,18 +891,14 @@ app.patch('/api/admin/sellers/:id/add-days', adminMiddleware, (req, res) => {
 });
 
 app.patch('/api/admin/sellers/:id/plan', adminMiddleware, (req, res) => {
-  const { plan_type } = req.body || {};
+  const plan_type = str(req.body?.plan_type, 16);
   if (!['plan1', 'plan2', 'plan3'].includes(plan_type))
     return res.status(400).json({ error: 'plan_type يجب أن يكون plan1 أو plan2 أو plan3' });
   db.prepare('UPDATE sellers SET plan_type = ? WHERE id = ?').run(plan_type, req.params.id);
   res.json({ ok: true });
 });
 
-// TEMP DEBUG: retrieve OTP code for testing (admin only)
-app.get('/api/admin/debug/otp', adminMiddleware, (req, res) => {
-  const records = db.prepare('SELECT id, email, code, name, expires_at FROM email_verifications ORDER BY rowid DESC LIMIT 10').all();
-  res.json(records);
-});
+// L-01: the temporary /api/admin/debug/otp route (exposed live signup codes) was removed.
 
 // ─── QA status ─────────────────────────────────────────────────────────────────
 // The QA runner posts its latest result here; a monitor reads it back through a
@@ -791,7 +915,8 @@ app.post('/api/admin/qa-report', adminMiddleware, (req, res) => {
 app.get('/api/version', (req, res) => res.json({ commit: (process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7) }));
 app.get('/api/qa/status/:key', (req, res) => {
   const key = (process.env.QA_STATUS_KEY || '').trim();
-  if (!key || req.params.key !== key) return res.status(404).json({ error: 'Not found' });
+  // L-04: constant-time comparison
+  if (!key || !safeCompare(str(req.params.key, 256), key)) return res.status(404).json({ error: 'Not found' });
   const row = db.prepare('SELECT ts, json FROM qa_report WHERE id = 1').get();
   res.json({
     deployed_commit: (process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7),
@@ -823,7 +948,7 @@ app.get('/api/admin/stats', adminMiddleware, (req, res) => {
 // Returns JSON { url } so the frontend JS can do window.location.href = url
 app.get('/api/auth/gmail/start', authMiddleware, (req, res) => {
   if (!gmailEnabled()) return res.status(503).json({ error: 'Gmail OAuth not configured' });
-  const { mailbox_id } = req.query;
+  const mailbox_id = str(req.query.mailbox_id, 64);
   if (!mailbox_id) return res.status(400).json({ error: 'mailbox_id required' });
 
   const mailbox = db.prepare('SELECT id FROM mailboxes WHERE id = ? AND seller_id = ?')
@@ -837,7 +962,7 @@ app.get('/api/auth/gmail/start', authMiddleware, (req, res) => {
 // OAuth callback — from Google, no Bearer auth
 app.get('/api/auth/gmail/callback', async (req, res) => {
   if (!gmailEnabled()) return res.status(503).send('Gmail OAuth not configured');
-  const { code, state, error } = req.query;
+  const code = str(req.query.code, 2048), state = str(req.query.state, 2048), error = str(req.query.error, 200);
 
   if (error) {
     return res.redirect(`/index.html?gmail_error=${encodeURIComponent(error)}`);
@@ -875,7 +1000,7 @@ app.get('/api/auth/gmail/callback', async (req, res) => {
           gmail_email = ?, gmail_last_sync_ts = ?, status = 'active', last_error = NULL
       WHERE id = ?
     `).run(
-      tokens.refresh_token,
+      encryptPassword(tokens.refresh_token), // H-03: encrypted at rest, like Outlook
       tokens.access_token,
       expiry,
       gmailEmail || mailbox.email,
@@ -894,7 +1019,7 @@ app.get('/api/auth/gmail/callback', async (req, res) => {
 // ─── Outlook (Microsoft OAuth) ────────────────────────────────────────────────
 app.get('/api/auth/outlook/start', authMiddleware, (req, res) => {
   if (!outlookEnabled()) return res.status(503).json({ error: 'outlook_not_configured' });
-  const mailbox = db.prepare('SELECT id, email FROM mailboxes WHERE id = ? AND seller_id = ?').get(req.query.mailbox_id || '', req.seller.id);
+  const mailbox = db.prepare('SELECT id, email FROM mailboxes WHERE id = ? AND seller_id = ?').get(str(req.query.mailbox_id, 64), req.seller.id);
   if (!mailbox) return res.status(404).json({ error: 'not_found' });
   res.json({ url: getOutlookAuthUrl(makeOAuthState(mailbox.id, req.seller.id), mailbox.email) });
 });
@@ -902,7 +1027,7 @@ app.get('/api/auth/outlook/start', authMiddleware, (req, res) => {
 app.get('/api/auth/outlook/callback', async (req, res) => {
   const fail = (m) => res.redirect('/index.html?outlook_error=' + encodeURIComponent(m));
   if (!outlookEnabled()) return fail('الخدمة غير مفعّلة');
-  const { code, state, error } = req.query;
+  const code = str(req.query.code, 2048), state = str(req.query.state, 2048), error = str(req.query.error, 200);
   if (error) return fail(error === 'access_denied' ? 'ألغيت الموافقة' : 'رفضت مايكروسوفت الطلب');
   const parsed = code && state ? parseOAuthState(String(state)) : null;
   if (!parsed) return fail('انتهت صلاحية الطلب، حاول مرة أخرى');
@@ -963,8 +1088,8 @@ app.get('/api/mailboxes', authMiddleware, (req, res) => {
 
 // إضافة صندوق جديد — webhook فقط، لا كلمة مرور
 app.post('/api/mailboxes', authMiddleware, (req, res) => {
-  const { email, label } = req.body || {};
-  if (!email) return res.status(400).json({ error: 'البريد الإلكتروني مطلوب' });
+  const email = str(req.body?.email, 254).trim(), label = str(req.body?.label, 100);
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'البريد الإلكتروني مطلوب' });
   const provider = req.body?.provider === 'outlook' ? 'outlook' : req.body?.provider === 'gmail' ? 'gmail' : null;
   const mailboxCount = db.prepare('SELECT COUNT(*) as cnt FROM mailboxes WHERE seller_id = ?').get(req.seller.id);
   if (mailboxCount.cnt >= 500) return res.status(400).json({ error: 'تعذّر إضافة صندوق البريد، يرجى التواصل مع الدعم.' });
@@ -1030,52 +1155,33 @@ app.post('/api/inbound/:token', (req, res) => {
 
   if (ct.includes('application/json')) {
     // بعض الخدمات ترسل JSON: { subject, text, html, body, plain, ... }
-    const p = req.body || {};
-    subject = String(p.subject || p.Subject || '');
-    body = String(p.text || p.plain || p.body || p.html || '');
+    const p = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    subject = str(p.subject || p.Subject, 500);
+    body = str(p.text || p.plain || p.body || p.html, 60_000);
   } else {
     // plain text / form-encoded / raw
-    body = String(req.body?.text || req.body?.body || '');
-    subject = String(req.body?.subject || '');
+    body = str(req.body?.text || req.body?.body, 60_000);
+    subject = str(req.body?.subject, 500);
   }
 
   // إذا body فارغ ولكن المحتوى الخام موجود (content-type: text/plain)
   if (!body && typeof req.body === 'string') {
-    body = req.body;
+    body = req.body.slice(0, 60_000);
   }
 
   const code = extractCode(subject, body);
 
   if (!code) {
-    console.log(`[Webhook] لا كود في إيميل لصندوق ${mailbox.email}`);
+    console.log(`[Webhook] no code found in message for mailbox ${mailbox.id}`);
     return res.json({ ok: true, extracted: false });
   }
 
-  // إيجاد السلوتس المرتبطة بهذا الصندوق
-  const slots = db.prepare('SELECT * FROM slots WHERE mailbox_id = ?').all(mailbox.id);
+  // M-04: shared storage — resets attempts only when the code is new for the slot
   const receivedTs = Math.floor(Date.now() / 1000);
-
-  for (const slot of slots) {
-    // تجنب التكرار
-    const exists = db.prepare(
-      'SELECT id FROM codes WHERE slot_id = ? AND code = ? AND received_at > ?'
-    ).get(slot.id, code, receivedTs - 60);
-    if (exists) continue;
-
-    db.prepare(`
-      INSERT INTO codes (id, slot_id, code, email_from, email_subj, received_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      randomUUID(), slot.id, code,
-      String(req.body?.from || req.body?.sender || '').toLowerCase().slice(0, 200),
-      subject.slice(0, 200),
-      receivedTs,
-      receivedTs + 10 * 60 // ينتهي بعد 10 دقائق
-    );
-    db.prepare('UPDATE slots SET code_attempts = 0 WHERE id = ?').run(slot.id);
-
-    console.log(`[Webhook] 🔑 كود جديد ${code} → slot ${slot.id}`);
-  }
+  const stored = storeCodeForMailbox(db, mailbox.id, {
+    code, subject, from: str(req.body?.from || req.body?.sender, 200), receivedAt: receivedTs, now: receivedTs,
+  });
+  if (stored) console.log(`[Webhook] new code stored for ${stored} slot(s) of mailbox ${mailbox.id}`);
 
   // تحديث last_sync
   db.prepare("UPDATE mailboxes SET last_sync = ?, status = 'active', last_error = NULL WHERE id = ?")
@@ -1090,7 +1196,7 @@ app.get('/api/slots', authMiddleware, (req, res) => {
     SELECT s.id, s.label, s.token, s.mailbox_id, s.created_at,
            s.account_email,
            m.email as mailbox_email,
-           (SELECT code FROM codes WHERE slot_id = s.id ORDER BY received_at DESC LIMIT 1) as latest_code
+           (SELECT code FROM codes WHERE slot_id = s.id ORDER BY received_at DESC, rowid DESC LIMIT 1) as latest_code
     FROM slots s JOIN mailboxes m ON m.id = s.mailbox_id
     WHERE s.seller_id = ? ORDER BY s.created_at DESC`)
     .all(req.seller.id);
@@ -1098,7 +1204,9 @@ app.get('/api/slots', authMiddleware, (req, res) => {
 });
 
 app.post('/api/slots', authMiddleware, (req, res) => {
-  const { mailbox_id, label, count = 1, account_email = '', account_password = '' } = req.body || {};
+  const b = req.body || {};
+  const mailbox_id = str(b.mailbox_id, 64), label = str(b.label, 100), account_email = str(b.account_email, 254), account_password = str(b.account_password, 256);
+  const count = Number.isFinite(Number(b.count)) ? Number(b.count) : 1;
   if (!mailbox_id || !label) return res.status(400).json({ error: 'mailbox_id and label required' });
   const mailbox = db.prepare('SELECT id FROM mailboxes WHERE id = ? AND seller_id = ?').get(mailbox_id, req.seller.id);
   if (!mailbox) return res.status(404).json({ error: 'Mailbox not found' });
@@ -1106,13 +1214,18 @@ app.post('/api/slots', authMiddleware, (req, res) => {
   // Free-trial limits: 7 days OR 50 links, whichever comes first — only when no active paid subscription
   const nowSec = Math.floor(Date.now() / 1000);
   const onPaidSub = req.seller.subscription_expires_at && req.seller.subscription_expires_at > nowSec;
+  // M-02: `count` is clamped to 1..10 and then to whatever the plan / trial still allows
+  // (N-08: max 10 per request to limit DoS potential)
+  let n = Math.max(1, Math.min(Math.floor(count) || 1, 10));
+  const TRIAL_LINK_LIMIT = 50;
   if (!onPaidSub) {
     const createdAt = req.seller.created_at || nowSec;
     if (nowSec > createdAt + 7 * 86400)
       return res.status(403).json({ error: 'trial_expired', message: 'انتهت تجربتك المجانية (7 أيام). اشترك للمتابعة.' });
     const trialUsed = req.seller.trial_links_created || 0;
-    if (trialUsed >= 50)
+    if (trialUsed >= TRIAL_LINK_LIMIT)
       return res.status(403).json({ error: 'trial_limit', message: 'وصلت حد التجربة المجانية (50 رابط). اشترك للمتابعة.' });
+    n = Math.min(n, TRIAL_LINK_LIMIT - trialUsed);
   }
 
   const seller = db.prepare('SELECT plan_type FROM sellers WHERE id = ?').get(req.seller.id);
@@ -1121,11 +1234,10 @@ app.post('/api/slots', authMiddleware, (req, res) => {
     const existingCount = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ?').get(req.seller.id).n;
     if (existingCount >= 1)
       return res.status(403).json({ error: 'plan_limit', message: 'باقتك تسمح بتطبيق واحد فقط. يرجى الترقية للباقة الثانية أو الثالثة.' });
+    n = 1;
   }
 
   const created = [];
-  // N-08: lower max bulk slots from 100 → 10 to limit DoS potential
-  const n = Math.min(Number(count) || 1, 10);
   // N-01: encrypt account_password before storing
   const encryptedAccountPassword = account_password ? encryptPassword(account_password) : '';
   for (let i = 0; i < n; i++) {
@@ -1140,7 +1252,8 @@ app.post('/api/slots', authMiddleware, (req, res) => {
 });
 
 app.patch('/api/slots/:id', authMiddleware, (req, res) => {
-  const { account_email, account_password, label } = req.body || {};
+  const b = req.body || {};
+  const account_email = strOpt(b.account_email, 254), account_password = strOpt(b.account_password, 256), label = strOpt(b.label, 100);
   const slot = db.prepare('SELECT id FROM slots WHERE id = ? AND seller_id = ?').get(req.params.id, req.seller.id);
   if (!slot) return res.status(404).json({ error: 'Slot not found' });
   if (account_email !== undefined)
@@ -1218,7 +1331,7 @@ app.get('/api/code/:token', (req, res) => {
   const code = db.prepare(`
     SELECT code, received_at, expires_at FROM codes
     WHERE slot_id = ? AND expires_at > ?
-    ORDER BY received_at DESC LIMIT 1`)
+    ORDER BY received_at DESC, rowid DESC LIMIT 1`)
     .get(slot.id, Math.floor(Date.now() / 1000));
 
   if (!code) return res.json({ status: 'waiting', label: slot.label, account_email: slot.account_email || '', account_password: rawPass });
@@ -1237,44 +1350,84 @@ app.get('/api/code/:token', (req, res) => {
   });
 });
 
+// L-07: codes are only useful for 10 minutes; purge the table (keeping a week for
+// the admin stats) once at boot and then every 6 hours.
+try { purgeExpiredCodes(db); } catch (e) { console.error('[codes] purge failed:', e.message); }
+setInterval(() => { try { purgeExpiredCodes(db); } catch {} }, 6 * 60 * 60_000).unref();
+
 // ─── Polling ──────────────────────────────────────────────────────────────────
-pollAll();
+// MR10X_NO_LISTEN=1 (tests): export the app without starting pollers or the listener.
+const START_SERVER = process.env.MR10X_NO_LISTEN !== '1';
+if (START_SERVER) pollAll();
 
-// IMAP (app password) polling — كل 5 ثواني
-setTimeout(() => pollImapMailboxes(db), 5_000);
-setInterval(() => pollImapMailboxes(db), 5_000);
+if (START_SERVER) {
+  // IMAP (app password) polling — كل 30 ثانية (L-05: 5s opened a new TLS session per
+  // mailbox every 5s and risks "too many simultaneous connections" bans from providers)
+  setTimeout(() => pollImapMailboxes(db), 5_000);
+  setInterval(() => pollImapMailboxes(db), 30_000);
 
-// Outlook (Microsoft Graph) polling — كل 10 ثواني
-if (outlookEnabled()) {
-  setTimeout(() => pollOutlookMailboxes(db), 8_000);
-  setInterval(() => pollOutlookMailboxes(db), 10_000);
-  console.log('[Outlook] Polling enabled — every 10s');
-}
+  // Outlook (Microsoft Graph) polling — كل 10 ثواني
+  if (outlookEnabled()) {
+    setTimeout(() => pollOutlookMailboxes(db), 8_000);
+    setInterval(() => pollOutlookMailboxes(db), 10_000);
+    console.log('[Outlook] Polling enabled — every 10s');
+  }
 
-// Gmail polling — كل 60 ثانية
-if (gmailEnabled()) {
-  // Initial poll after 10 seconds (let server warm up)
-  setTimeout(() => pollGmailMailboxes(db), 10_000);
-  setInterval(() => pollGmailMailboxes(db), 60_000);
-  console.log('[Gmail] Polling enabled — every 60s');
-} else {
-  console.log('[Gmail] OAuth not configured (GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI missing)');
+  // Gmail polling — كل 60 ثانية
+  if (gmailEnabled()) {
+    // Initial poll after 10 seconds (let server warm up)
+    setTimeout(() => pollGmailMailboxes(db), 10_000);
+    setInterval(() => pollGmailMailboxes(db), 60_000);
+    console.log('[Gmail] Polling enabled — every 60s');
+  } else {
+    console.log('[Gmail] OAuth not configured (GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI missing)');
+  }
 }
 
 // ─── Tap Payments Webhook (Apple Pay auto-activation) ─────────────────────────
-// Tap fires this when a charge succeeds — we activate the seller for 30 days
+// C-01: the request body is treated as a *hint only*. The webhook is public, so a
+// forged body could otherwise activate any seller for free. We take the charge id
+// from the body and fetch the authoritative charge from Tap with our secret key;
+// only a CAPTURED charge with a positive amount activates the subscription.
+const TAP_API_BASE = (process.env.TAP_API_BASE || 'https://api.tap.company').replace(/\/$/, '');
+const TAP_MIN_AMOUNT = Number(process.env.TAP_MIN_AMOUNT || 1);
+
+async function fetchTapCharge(chargeId) {
+  const r = await fetch(`${TAP_API_BASE}/v2/charges/${encodeURIComponent(chargeId)}`, {
+    headers: { Authorization: `Bearer ${process.env.TAP_SECRET_KEY}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!r.ok) throw new Error(`tap charge lookup failed (${r.status})`);
+  return r.json();
+}
+
 app.post('/api/pay/tap-webhook', async (req, res) => {
+  if (!rateLimit(`tap:${req.ip}`, 30, 60_000)) return res.status(429).json({ error: 'Too many requests' });
+  if (!process.env.TAP_SECRET_KEY) {
+    console.error('[TapWebhook] TAP_SECRET_KEY not set — webhook ignored');
+    return res.status(503).json({ error: 'payments_not_configured' });
+  }
+  const event = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+  // Tap sends either the charge object directly or wraps it under event.data
+  const hint = event.object === 'charge' ? event : (event.data && typeof event.data === 'object' ? event.data : {});
+  const chargeId = str(hint.id, 64);
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(chargeId)) return res.status(400).json({ error: 'bad_charge_id' });
+
+  let charge;
   try {
-    const event  = req.body || {};
-    // Tap sends either the charge object directly or wraps it under event.data
-    const charge = event.object === 'charge' ? event : (event.data || {});
+    charge = await fetchTapCharge(chargeId);
+  } catch (err) {
+    console.error('[TapWebhook] verification failed:', err.message);
+    // 502 so Tap retries later; nothing was activated
+    return res.status(502).json({ error: 'verification_failed' });
+  }
 
-    if (charge.status === 'CAPTURED') {
-      const email  = charge?.customer?.email;
-      const chargeId = charge.id || randomUUID();
-      const amount   = charge.amount || 0;
-      const currency = charge.currency || 'SAR';
+  try {
+    const amount   = Number(charge?.amount) || 0;
+    const currency = str(charge?.currency, 8) || 'SAR';
+    const email    = str(charge?.customer?.email, 254).toLowerCase();
 
+    if (charge?.id === chargeId && charge?.status === 'CAPTURED' && amount >= TAP_MIN_AMOUNT) {
       if (email) {
         const seller = db.prepare('SELECT id FROM sellers WHERE email = ?').get(email);
         const expiresAt = Math.floor(Date.now() / 1000) + (30 * 86400); // +30 days
@@ -1289,24 +1442,50 @@ app.post('/api/pay/tap-webhook', async (req, res) => {
               .run(randomUUID(), chargeId, seller.id, email, amount, currency);
           } catch (dupErr) { /* duplicate charge_id — idempotent */ }
 
-          console.log(`[TapWebhook] Activated seller ${email} until ${new Date(expiresAt * 1000).toISOString()}`);
+          console.log(`[TapWebhook] Activated seller ${seller.id} (charge ${chargeId}) until ${new Date(expiresAt * 1000).toISOString()}`);
         } else {
           // Seller not found — log charge anyway for manual follow-up
           try {
             db.prepare('INSERT INTO tap_payments (id, charge_id, seller_id, email, amount, currency) VALUES (?, ?, NULL, ?, ?, ?)')
               .run(randomUUID(), chargeId, email, amount, currency);
           } catch (dupErr) { /* duplicate */ }
-          console.warn(`[TapWebhook] No seller found for email: ${email}`);
+          console.warn(`[TapWebhook] No seller found for charge ${chargeId}`);
         }
       }
+    } else {
+      console.log(`[TapWebhook] charge ${chargeId} not activatable (status=${charge?.status}, amount=${amount})`);
     }
   } catch (err) {
     console.error('[TapWebhook] Error processing webhook:', err.message);
   }
-  // Always return 200 so Tap stops retrying
+  // 200 once verified (whatever the outcome) so Tap stops retrying
   res.json({ received: true });
 });
 
-app.listen(PORT, () => {
-  console.log(`Mr10x OTP Backend running on port ${PORT}`);
+// ─── C-02 / H-05: last-resort error handling ───────────────────────────────────
+// Body-parser errors (malformed JSON, oversized payload) carry a 4xx status; anything
+// else is an internal error. The client only ever sees a generic JSON message —
+// no stack traces, no file paths.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  const status = Number.isInteger(err?.status || err?.statusCode) ? (err.status || err.statusCode) : 500;
+  if (status >= 500) console.error(`[ERROR] ${req.method} ${req.path}:`, err?.stack || err);
+  if (res.headersSent) return;
+  res.status(status).json({ error: status >= 500 ? 'internal' : (err?.type || 'bad_request') });
 });
+
+// Log and keep running: a single bad request must never take the service down.
+process.on('unhandledRejection', (reason) => {
+  console.error('[unhandledRejection]', reason?.stack || reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[uncaughtException]', err?.stack || err);
+});
+
+if (START_SERVER) {
+  app.listen(PORT, () => {
+    console.log(`Mr10x OTP Backend running on port ${PORT}`);
+  });
+}
+
+export default app;
