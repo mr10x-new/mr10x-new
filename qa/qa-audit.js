@@ -70,7 +70,7 @@ async function staticPages() {
     ['1', '/', 'GET / (landing)'], ['2', '/privacy-policy.html', 'privacy-policy'],
     ['3', '/terms.html', 'terms'], ['4', '/code.html', 'code'],
     ['5', '/reset-password.html', 'reset-password'], ['6', '/admin', 'admin'],
-    ['6b', '/index.html', 'index (dashboard shell)'], ['6c', '/dashboard.html', 'dashboard'],
+    ['6b', '/index.html', 'index (dashboard shell)'],
     ['6d', '/refund-policy.html', 'refund-policy'], ['6e', '/thank-you.html', 'thank-you'],
   ];
   for (const [id, p, name] of pages) {
@@ -142,7 +142,7 @@ async function adminSuite() {
   add('23', 'E — Admin Endpoints', 'seller objects have id/email/status/plan_type', shapeOk ? 'PASS' : 'WARN', `${arr.length} sellers`);
 
   const dbg = await req('GET', '/api/admin/debug/otp', { headers: adminHdr });
-  add('22', 'E — Admin Endpoints', 'GET /api/admin/debug/otp → array', is2xx(dbg.status) && Array.isArray(dbg.json) ? 'PASS' : 'FAIL', `status ${dbg.status}`);
+  add('22', 'E — Admin Endpoints', 'GET /api/admin/debug/otp removed (404)', dbg.status === 404 ? 'PASS' : 'FAIL', `status ${dbg.status}`);
   const stats = await req('GET', '/api/admin/stats', { headers: adminHdr });
   const sj = stats.json || {};
   add('22b', 'E — Admin Endpoints', 'GET /api/admin/stats → counts', is2xx(stats.status) && 'totalSellers' in sj ? 'PASS' : 'FAIL',
@@ -412,7 +412,7 @@ async function codeIntegrity() {
     a ? `line2: ${(a.split('\n')[1] || '').trim()}` : 'not found');
   const c = await read('frontend/code.html');
   add('42', 'L — Code Integrity', 'code.html API line exact',
-    verdict(c, c && c.includes("const API = window.MR10X_API || 'https://mr10x-production.up.railway.app';")), c ? '' : 'not found');
+    verdict(c, c && c.includes("const API = '';")), c ? '' : 'not found');
   const rp = await read('frontend/reset-password.html');
   add('43', 'L — Code Integrity', "reset-password.html const API = ''",
     verdict(rp, rp && rp.includes("const API = '';")), rp ? '' : 'not found');
