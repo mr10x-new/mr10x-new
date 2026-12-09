@@ -1091,6 +1091,11 @@ app.post('/api/mailboxes', authMiddleware, (req, res) => {
   const email = str(req.body?.email, 254).trim(), label = str(req.body?.label, 100);
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'البريد الإلكتروني مطلوب' });
   const provider = req.body?.provider === 'outlook' ? 'outlook' : req.body?.provider === 'gmail' ? 'gmail' : null;
+  // نوع البريد لازم يطابق الإيميل: gmail.com عند قوقل (ما ينفع كـ Outlook) و outlook/hotmail/live/msn عند مايكروسوفت
+  if (provider === 'outlook' && /@(gmail|googlemail)\.com$/i.test(email))
+    return res.status(400).json({ error: 'هذا إيميل قوقل (Gmail). اختر «قوقل» بدل مايكروسوفت.' });
+  if (provider === 'gmail' && /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(email))
+    return res.status(400).json({ error: 'هذا إيميل مايكروسوفت (Outlook). اختر «مايكروسوفت» بدل قوقل.' });
   const mailboxCount = db.prepare('SELECT COUNT(*) as cnt FROM mailboxes WHERE seller_id = ?').get(req.seller.id);
   if (mailboxCount.cnt >= 500) return res.status(400).json({ error: 'تعذّر إضافة صندوق البريد، يرجى التواصل مع الدعم.' });
   const id = randomUUID();

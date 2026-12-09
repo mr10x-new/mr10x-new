@@ -210,6 +210,10 @@ async function otpLifecycle() {
     mailboxId = mb.json && mb.json.id; webhookToken = mb.json && mb.json.webhook_token;
     add('L3', 'G — OTP Lifecycle', 'POST /api/mailboxes → id+webhook_token', is2xx(mb.status) && mailboxId && webhookToken ? 'PASS' : 'FAIL', `status ${mb.status}`);
 
+    const wrongA = await req('POST', '/api/mailboxes', { headers: H, body: { email: `qa-${rand()}@gmail.com`, provider: 'outlook', label: 'QA-AUTO' } });
+    add('L3c', 'G — OTP Lifecycle', 'Gmail address rejected as Microsoft mailbox', wrongA.status === 400 ? 'PASS' : 'FAIL', `status ${wrongA.status}`);
+    const wrongB = await req('POST', '/api/mailboxes', { headers: H, body: { email: `qa-${rand()}@outlook.com`, provider: 'gmail', label: 'QA-AUTO' } });
+    add('L3d', 'G — OTP Lifecycle', 'Outlook address rejected as Gmail mailbox', wrongB.status === 400 ? 'PASS' : 'FAIL', `status ${wrongB.status}`);
     const mbList = await req('GET', '/api/mailboxes', { headers: H });
     add('L3b', 'G — OTP Lifecycle', 'GET /api/mailboxes contains new box',
       Array.isArray(mbList.json) && mbList.json.some(m => m.id === mailboxId) ? 'PASS' : 'WARN', `status ${mbList.status}`);
