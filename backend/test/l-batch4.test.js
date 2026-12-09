@@ -44,10 +44,9 @@ test('L-04: QA status key — wrong key 404, right key 200', async () => {
   assert.equal((await api('GET', `/api/qa/status/${process.env.QA_STATUS_KEY}`)).status, 200);
 });
 
-test('L-05: IMAP poll interval is 30 s', () => {
+test('L-05: IMAP poll interval is 3 s (owner decision 2026-12-09, overrides the 30 s hardening)', () => {
   const src = readFileSync(join(root, 'backend/src/server.js'), 'utf8');
-  assert.match(src, /setInterval\(\(\) => pollImapMailboxes\(db\), 30_000\)/);
-  assert.ok(!/setInterval\(\(\) => pollImapMailboxes\(db\), 5_000\)/.test(src));
+  assert.match(src, /setInterval\(\(\) => pollImapMailboxes\(db\), 3_000\)/);
 });
 
 test('L-06: no silent try{}catch{} migrations left in db.js', () => {

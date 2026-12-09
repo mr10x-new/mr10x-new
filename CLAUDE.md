@@ -17,7 +17,7 @@
 - backend/src/server.js: API الرئيسي (Express)
 - backend/src/db.js: مخطط SQLite ومسار الملف
 - backend/src/imap.js, gmail.js, outlook.js: ربط صناديق البريد
-- backend/src/poller.js: stub قديم (لا يعمل)؛ الاستطلاع الفعلي في imap.js (كل 30 ث)، outlook.js (كل 10 ث)، gmail.js (كل 60 ث)
+- backend/src/poller.js: stub قديم (لا يعمل)؛ الاستطلاع الفعلي في imap.js (كل 3 ث)، outlook.js (كل 10 ث)، gmail.js (كل 60 ث)
 - backend/src/codes.js: تخزين الأكواد المشترك لكل المصادر (منع التكرار، تصفير المحاولات عند كود جديد فقط)
 - backend/src/extract.js: استخراج الأكواد بالتعبيرات النمطية
 - backend/src/crypto-utils.js: تشفير بيانات الاتصال بالبريد
