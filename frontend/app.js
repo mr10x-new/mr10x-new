@@ -724,7 +724,7 @@ async function addSlot() {
   }
   closeModal('add-slot-modal');
   const madeInList = !!document.getElementById('slot-list').value;
-  switchTab(madeInList ? 'lists' : 'slots', document.querySelectorAll('.tab')[madeInList ? 2 : 1]);
+  mbOpen.add(mailbox_id); mbTab[mailbox_id] = 'new';
   loadLists();
   loadSlots();
   toast(`تم إنشاء ${data.length} رابط ✓`);
@@ -959,6 +959,8 @@ function decorateMailboxCards() {
             <span class="pill ${sl.used_at ? 'used' : 'new'}">${sl.used_at ? 'مستعمل' : 'جديد'}</span>
             <div class="lk-url" title="${escapeHtml(sl.label || '')}">${escapeHtml(slotUrlOf(sl))}</div>
             <button class="btn-sm" data-action="mb-copy" data-url="${escapeHtml(slotUrlOf(sl))}">نسخ</button>
+            <button class="btn-sm" data-action="mb-edit" data-id="${sl.id}" data-email="${escapeHtml(sl.account_email || '')}">تعديل</button>
+            <button class="btn-sm danger" data-action="mb-del" data-id="${sl.id}">حذف</button>
           </div>`).join('') : `<div class="grp-empty">${tab === 'used' ? 'ما فيه روابط مستعملة' : 'ما فيه روابط جديدة — أضف رابط'}</div>`}
       </div>`;
   });
@@ -974,6 +976,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (action === 'mb-toggle') { mbOpen.has(id) ? mbOpen.delete(id) : mbOpen.add(id); }
     else if (action === 'mb-tab') { mbTab[id] = tab; mbOpen.add(id); }
     else if (action === 'mb-copy') { copyLink(url); return; }
+    else if (action === 'mb-edit') { openEditSlot(id, el.dataset.email || '', ''); return; }
+    else if (action === 'mb-del') { if (confirm('حذف هذا الرابط؟ الزبون ما يقدر يستخدمه بعدها.')) deleteSlot(id); return; }
     else if (action === 'mb-gen') { generateLinks(el, id); return; }
     else if (action === 'mb-copy-fresh') {
       const urls = slotsCache.filter(sl => sl.mailbox_id === id && !sl.used_at).map(slotUrlOf);

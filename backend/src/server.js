@@ -1106,6 +1106,10 @@ app.post('/api/mailboxes', authMiddleware, (req, res) => {
     return res.status(400).json({ error: 'هذا إيميل مايكروسوفت (Outlook). اختر «مايكروسوفت» بدل قوقل.' });
   const mailboxCount = db.prepare('SELECT COUNT(*) as cnt FROM mailboxes WHERE seller_id = ?').get(req.seller.id);
   if (mailboxCount.cnt >= 500) return res.status(400).json({ error: 'تعذّر إضافة صندوق البريد، يرجى التواصل مع الدعم.' });
+  // Plan 1 (30 SAR): one mailbox only (one app, e.g. Netflix) with up to 3 links inside it
+  const sellerPlanType = db.prepare('SELECT plan_type FROM sellers WHERE id = ?').get(req.seller.id)?.plan_type || 'plan2';
+  if (sellerPlanType === 'plan1' && mailboxCount.cnt >= 1)
+    return res.status(403).json({ error: 'باقتك الأساسية تسمح بصندوق واحد فقط (تطبيق واحد) وفيه 3 روابط. رقِّ باقتك لإضافة صناديق أكثر.', code: 'plan_limit' });
   const id = randomUUID();
   const webhookToken = randomUUID();
   db.prepare(`INSERT INTO mailboxes (id, seller_id, email, imap_host, imap_port, password, label, status, webhook_token, provider)
@@ -1285,7 +1289,7 @@ app.post('/api/slots', authMiddleware, (req, res) => {
     const inMailbox = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ? AND mailbox_id = ?').get(req.seller.id, mailbox_id).n;
     const left = PLAN1_LINKS_PER_MAILBOX - inMailbox;
     if (left <= 0)
-      return res.status(403).json({ error: 'plan_limit', message: `باقتك الأساسية تسمح بـ ${PLAN1_LINKS_PER_MAILBOX} روابط في كل صندوق. احذف رابط أو رقِّ باقتك.` });
+      return res.status(403).json({ error: 'plan_limit', message: `باقتك الأساسية تسمح بـ ${PLAN1_LINKS_PER_MAILBOX} روابط في الصندوق. احذف رابط أو رقِّ باقتك.` });
     n = Math.min(n, left);
   }
 

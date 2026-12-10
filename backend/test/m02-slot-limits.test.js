@@ -11,7 +11,7 @@ async function mailboxFor(s) {
 }
 const slotCount = id => db.prepare('SELECT COUNT(*) n FROM slots WHERE seller_id = ?').get(id).n;
 
-test('plan1: at most 3 links per mailbox, deleting frees a place, other mailboxes have their own 3', async () => {
+test('plan1: at most 3 links per mailbox, deleting frees a place, and only one mailbox', async () => {
   const s = await makeSeller({ plan: 'plan1' });
   const mb = await mailboxFor(s);
   const r = await api('POST', '/api/slots', { token: s.token, body: { mailbox_id: mb, label: 'x', count: 10 } });
@@ -26,10 +26,10 @@ test('plan1: at most 3 links per mailbox, deleting frees a place, other mailboxe
   assert.equal(again.status, 200, again.text);
   assert.equal(again.json.length, 1);
 
-  const mb2 = (await api('POST', '/api/mailboxes', { token: s.token, body: { email: `${s.id.slice(0, 8)}-2@box.test` } })).json.id;
-  const second = await api('POST', '/api/slots', { token: s.token, body: { mailbox_id: mb2, label: 'w', count: 10 } });
-  assert.equal(second.json.length, 3);
-  assert.equal(slotCount(s.id), 6);
+  const mb2 = await api('POST', '/api/mailboxes', { token: s.token, body: { email: `${s.id.slice(0, 8)}-2@box.test` } });
+  assert.equal(mb2.status, 403, 'plan1 allows one mailbox only');
+  assert.equal(mb2.json.code, 'plan_limit');
+  assert.equal(slotCount(s.id), 3);
 });
 
 test('trial seller at 49/50 links with count:10 → only 1 created, then 403', async () => {
