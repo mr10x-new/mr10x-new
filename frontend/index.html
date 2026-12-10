@@ -1009,6 +1009,8 @@ body {
 .step i { width: 28px; height: 28px; border-radius: 50%; background: var(--accent-dim); color: var(--accent); display: flex; align-items: center; justify-content: center; font-style: normal; font-weight: 800; font-size: .85rem; flex: none; }
 .step b { display: block; font-size: .86rem; } .step small { font-size: .72rem; color: var(--muted); }
 @media (max-width: 560px) { .steps { grid-template-columns: 1fr; } }
+.modal-warn { background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.35); color: #fca5a5; border-radius: 10px; padding: 10px 12px; font-size: .82rem; line-height: 1.6; margin: 12px 0 8px; }
+.modal-warn b { color: #f87171; }
 </style>
 </head>
 <body>
@@ -1311,8 +1313,11 @@ body {
         <label>اسم مميز (اختياري)</label>
         <input type="text" id="mb-label" placeholder="مثال: متجر علي">
       </div>
+      <div class="modal-warn">
+        <b>⚠ مهم:</b> لازم تربط <b>نفس الإيميل</b> اللي تكتبه هنا. ما ينفع تضيف إيميل وتربط إيميل ثاني.
+      </div>
       <div class="modal-hint">
-        اختر نوع البريد واكتب الإيميل. بعد الإضافة اضغط زر الربط على بطاقة الصندوق.
+        اختر نوع البريد واكتب الإيميل. بعد الإضافة اضغط زر الربط على بطاقة الصندوق، وبعدها يطلع «✓ حسابك مربوط».
       </div>
       <button class="btn-primary" style="margin-top:16px;" onclick="addMailbox()">إضافة الصندوق</button>
     </div>

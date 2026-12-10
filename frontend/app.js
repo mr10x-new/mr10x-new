@@ -364,15 +364,15 @@ async function loadMailboxes() {
     const isImap = !isConnected && !isMs && !!mb.imap_connected;
     const isMsEmail = mb.provider ? mb.provider === 'outlook' : /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(mb.email || '');
     const badge = isConnected
-      ? `<span class="badge badge-green">Gmail متصل</span>`
+      ? `<span class="badge badge-green">✓ حسابك مربوط في جوجل</span>`
       : isMs
         ? (mb.status === 'error'
             ? `<span class="badge badge-red" title="${escapeHtml(mb.last_error || '')}">فشل الاتصال</span>`
-            : `<span class="badge badge-green">Outlook متصل</span>`)
+            : `<span class="badge badge-green">✓ حسابك مربوط في مايكروسوفت (Outlook)</span>`)
       : isImap
         ? (mb.status === 'error'
             ? `<span class="badge badge-red" title="${escapeHtml(mb.last_error || '')}">فشل الاتصال</span>`
-            : `<span class="badge badge-green">متصل بكلمة تطبيق</span>`)
+            : `<span class="badge badge-green">${/@(gmail|googlemail)\.com$/i.test(mb.email || '') ? '✓ حسابك مربوط في جوجل' : '✓ حسابك مربوط'}</span>`)
         : `<span class="badge badge-muted">غير متصل</span>`;
     const connectBtn = isConnected
       ? `<button class="btn-sm danger" data-action="disconnect-gmail" data-id="${mb.id}">قطع الاتصال</button>`
