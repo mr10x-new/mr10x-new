@@ -1021,6 +1021,7 @@ body {
 .mb-gen-go:hover { transform: translateY(-1px); } .mb-gen-go:disabled { opacity: .6; cursor: wait; }
 .mb-gen-err { color: var(--red); font-size: .78rem; margin-top: 8px; display: none; }
 @media (max-width: 640px) { .mb-gen-row { grid-template-columns: 1fr 1fr; } }
+.mb-left { font-weight: 600; font-size: .74rem; color: var(--muted); margin-inline-start: 8px; }
 </style>
 </head>
 <body>
@@ -1176,11 +1177,6 @@ body {
       <div class="step"><i>3</i><div><b>أرسل الرابط للزبون</b><small>والكود يوصله لحاله</small></div></div>
     </div>
 
-    <!-- Tabs -->
-    <div class="tabs">
-      <button class="tab active" onclick="switchTab('mailboxes', this)">📧 صناديق البريد</button>
-      <button class="tab" onclick="switchTab('slots', this)">🔗 الروابط</button>
-    </div>
 
     <!-- Mailboxes Panel -->
     <div class="tab-panel active" id="panel-mailboxes">
@@ -1203,7 +1199,7 @@ body {
     </div>
 
     <!-- Slots Panel -->
-    <div class="tab-panel" id="panel-slots">
+    <div class="tab-panel" id="panel-slots" hidden>
       <div class="section-hd">
         <div>
           <div class="section-title">روابط OTP</div>

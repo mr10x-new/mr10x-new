@@ -300,6 +300,8 @@ async function loadProfile() {
 
   const planNames = { plan1: 'أساسية', plan2: 'احترافية', plan3: 'متقدمة' };
   planEl.textContent = planNames[me.plan] || me.plan || '';
+  sellerPlan = me.plan || '';
+  decorateMailboxCards();
 
   const msg = encodeURIComponent(`مرحباً، أريد تجديد اشتراكي في MR10X - ${me.name || ''}`);
   document.getElementById('renew-wa-link').href = `https://wa.me/${RENEWAL_WHATSAPP}?text=${msg}`;
@@ -396,7 +398,7 @@ async function loadMailboxes() {
           <div class="card-actions">
             ${badge}
             ${connectBtn}
-            <button class="btn-sm danger" data-action="delete-mailbox" data-id="${mb.id}">حذف</button>
+            <button class="btn-sm danger" data-action="delete-mailbox" data-id="${mb.id}">حذف الصندوق</button>
           </div>
         </div>
         <div class="mb-links" data-mb="${mb.id}"></div>
@@ -657,6 +659,7 @@ async function addMailbox() {
 }
 
 async function deleteMailbox(id) {
+  if (!confirm('حذف الصندوق وكل روابطه؟ بعدها تقدر تضيف صندوق ثاني (تطبيق ثاني).')) return;
   const r = await apiFetch('/api/mailboxes/' + id, { method: 'DELETE' });
   if (r.ok) {
     toast('تم حذف الصندوق ✓');
@@ -722,7 +725,7 @@ async function addSlot() {
   }
   closeModal('add-slot-modal');
   const madeInList = !!document.getElementById('slot-list').value;
-  switchTab(madeInList ? 'lists' : 'slots', document.querySelectorAll('.tab')[madeInList ? 2 : 1]);
+  mbOpen.add(mailbox_id); mbTab[mailbox_id] = 'new';
   loadLists();
   loadSlots();
   toast(`تم إنشاء ${data.length} رابط ✓`);
@@ -916,6 +919,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
 // ── Mailbox cards: click an email to see its new / used links ───────────────
+let sellerPlan = '';
 const mbOpen = new Set();
 const mbTab = {};
 
@@ -935,9 +939,9 @@ function decorateMailboxCards() {
       </div>
       <div class="mb-body ${open ? 'open' : ''}">
         <div class="mb-gen">
-          <div class="mb-gen-t">+ إضافة روابط لهذا الإيميل</div>
+          <div class="mb-gen-t">+ إضافة روابط لهذا الإيميل${sellerPlan === 'plan1' ? ` <span class="mb-left">باقي لك ${Math.max(0, 3 - mine.length)} من 3 روابط</span>` : ''}</div>
           <div class="mb-gen-row">
-            <div><label>كم رابط؟</label><input type="number" min="1" max="50" value="5" dir="ltr" data-f="count"></div>
+            <div><label>كم رابط؟</label><input type="number" min="1" max="${sellerPlan === 'plan1' ? Math.max(1, 3 - mine.length) : 50}" value="${sellerPlan === 'plan1' ? Math.max(1, 3 - mine.length) : 5}" dir="ltr" data-f="count"></div>
             <div><label>إيميل الحساب (اللي يدخل فيه الزبون)</label><input type="email" dir="ltr" data-f="email" value="${escapeHtml(mbEmailOf(id))}"></div>
             <div><label>باسورد الحساب</label><input type="text" dir="ltr" autocomplete="off" data-f="pass" placeholder="اختياري"></div>
             <div><label>اسم (اختياري)</label><input type="text" data-f="label" placeholder="مثلاً: نتفليكس"></div>
@@ -956,6 +960,8 @@ function decorateMailboxCards() {
             <span class="pill ${sl.used_at ? 'used' : 'new'}">${sl.used_at ? 'مستعمل' : 'جديد'}</span>
             <div class="lk-url" title="${escapeHtml(sl.label || '')}">${escapeHtml(slotUrlOf(sl))}</div>
             <button class="btn-sm" data-action="mb-copy" data-url="${escapeHtml(slotUrlOf(sl))}">نسخ</button>
+            <button class="btn-sm" data-action="mb-edit" data-id="${sl.id}" data-email="${escapeHtml(sl.account_email || '')}">تعديل</button>
+            <button class="btn-sm danger" data-action="mb-del" data-id="${sl.id}">حذف</button>
           </div>`).join('') : `<div class="grp-empty">${tab === 'used' ? 'ما فيه روابط مستعملة' : 'ما فيه روابط جديدة — أضف رابط'}</div>`}
       </div>`;
   });
@@ -971,6 +977,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (action === 'mb-toggle') { mbOpen.has(id) ? mbOpen.delete(id) : mbOpen.add(id); }
     else if (action === 'mb-tab') { mbTab[id] = tab; mbOpen.add(id); }
     else if (action === 'mb-copy') { copyLink(url); return; }
+    else if (action === 'mb-edit') { openEditSlot(id, el.dataset.email || '', ''); return; }
+    else if (action === 'mb-del') { if (confirm('حذف هذا الرابط؟ الزبون ما يقدر يستخدمه بعدها.')) deleteSlot(id); return; }
     else if (action === 'mb-gen') { generateLinks(el, id); return; }
     else if (action === 'mb-copy-fresh') {
       const urls = slotsCache.filter(sl => sl.mailbox_id === id && !sl.used_at).map(slotUrlOf);

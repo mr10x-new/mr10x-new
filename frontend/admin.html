@@ -985,7 +985,7 @@ function renderTable(tab, sellers) {
     const currentPlan = s.plan_type || 'plan2';
     const planCell = `
       <select class="plan-select" data-action="set-plan">
-        <option value="plan1" ${currentPlan==='plan1'?'selected':''}>باقة 1 — تطبيق واحد</option>
+        <option value="plan1" ${currentPlan==='plan1'?'selected':''}>باقة 1 — صندوق واحد و3 روابط</option>
         <option value="plan2" ${currentPlan==='plan2'?'selected':''}>باقة 2 — غير محدود</option>
         <option value="plan3" ${currentPlan==='plan3'?'selected':''}>باقة 3 — كل الميزات</option>
       </select>`;
@@ -1079,7 +1079,7 @@ async function addDays(id, btn) {
 
 async function setPlan(id, sel) {
   const plan_type = sel.value;
-  const planNames = { plan1: 'باقة 1 (تطبيق واحد)', plan2: 'باقة 2 (غير محدود)', plan3: 'باقة 3 (كل الميزات)' };
+  const planNames = { plan1: 'باقة 1 (صندوق واحد، 3 روابط)', plan2: 'باقة 2 (غير محدود)', plan3: 'باقة 3 (كل الميزات)' };
   try {
     const r = await fetch(`${API}/api/admin/sellers/${id}/plan`, {
       method: 'PATCH',

@@ -186,6 +186,7 @@ setInterval(() => {
 const SESSION_TTL_SEC = 30 * 86400;
 // روابط الزبائن تبقى شغالة 3 أيام بعد انتهاء اشتراك المتجر (اللوحة تنقفل فوراً)
 const SUBSCRIPTION_GRACE_SEC = 3 * 86400;
+const PLAN1_LINKS_PER_MAILBOX = 3;
 function storeGraceExpired(db, sellerId) {
   const owner = db.prepare('SELECT subscription_expires_at FROM sellers WHERE id = ?').get(sellerId);
   return !!(owner?.subscription_expires_at &&
@@ -1105,6 +1106,10 @@ app.post('/api/mailboxes', authMiddleware, (req, res) => {
     return res.status(400).json({ error: 'هذا إيميل مايكروسوفت (Outlook). اختر «مايكروسوفت» بدل قوقل.' });
   const mailboxCount = db.prepare('SELECT COUNT(*) as cnt FROM mailboxes WHERE seller_id = ?').get(req.seller.id);
   if (mailboxCount.cnt >= 500) return res.status(400).json({ error: 'تعذّر إضافة صندوق البريد، يرجى التواصل مع الدعم.' });
+  // Plan 1 (30 SAR): one mailbox only (one app, e.g. Netflix) with up to 3 links inside it
+  const sellerPlanType = db.prepare('SELECT plan_type FROM sellers WHERE id = ?').get(req.seller.id)?.plan_type || 'plan2';
+  if (sellerPlanType === 'plan1' && mailboxCount.cnt >= 1)
+    return res.status(403).json({ error: 'باقتك الأساسية تسمح بصندوق واحد فقط (تطبيق واحد) وفيه 3 روابط. رقِّ باقتك لإضافة صناديق أكثر.', code: 'plan_limit' });
   const id = randomUUID();
   const webhookToken = randomUUID();
   db.prepare(`INSERT INTO mailboxes (id, seller_id, email, imap_host, imap_port, password, label, status, webhook_token, provider)
@@ -1279,11 +1284,13 @@ app.post('/api/slots', authMiddleware, (req, res) => {
 
   const seller = db.prepare('SELECT plan_type FROM sellers WHERE id = ?').get(req.seller.id);
   const planType = seller?.plan_type || 'plan2';
+  // Plan 1 (30 SAR): at most PLAN1_LINKS_PER_MAILBOX links in each mailbox; deleting a link frees its place
   if (planType === 'plan1') {
-    const existingCount = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ?').get(req.seller.id).n;
-    if (existingCount >= 1)
-      return res.status(403).json({ error: 'plan_limit', message: 'باقتك تسمح بتطبيق واحد فقط. يرجى الترقية للباقة الثانية أو الثالثة.' });
-    n = 1;
+    const inMailbox = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ? AND mailbox_id = ?').get(req.seller.id, mailbox_id).n;
+    const left = PLAN1_LINKS_PER_MAILBOX - inMailbox;
+    if (left <= 0)
+      return res.status(403).json({ error: 'plan_limit', message: `باقتك الأساسية تسمح بـ ${PLAN1_LINKS_PER_MAILBOX} روابط في الصندوق. احذف رابط أو رقِّ باقتك.` });
+    n = Math.min(n, left);
   }
 
   const created = [];
