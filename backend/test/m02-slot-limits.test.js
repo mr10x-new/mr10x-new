@@ -30,6 +30,12 @@ test('plan1: at most 3 links per mailbox, deleting frees a place, and only one m
   assert.equal(mb2.status, 403, 'plan1 allows one mailbox only');
   assert.equal(mb2.json.code, 'plan_limit');
   assert.equal(slotCount(s.id), 3);
+
+  // deleting the mailbox (and its links) frees the place for another app
+  assert.equal((await api('DELETE', `/api/mailboxes/${mb}`, { token: s.token })).status, 200);
+  const other = await api('POST', '/api/mailboxes', { token: s.token, body: { email: `${s.id.slice(0, 8)}-3@box.test` } });
+  assert.equal(other.status, 200, other.text);
+  assert.equal(slotCount(s.id), 0);
 });
 
 test('trial seller at 49/50 links with count:10 → only 1 created, then 403', async () => {

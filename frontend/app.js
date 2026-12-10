@@ -398,7 +398,7 @@ async function loadMailboxes() {
           <div class="card-actions">
             ${badge}
             ${connectBtn}
-            <button class="btn-sm danger" data-action="delete-mailbox" data-id="${mb.id}">حذف</button>
+            <button class="btn-sm danger" data-action="delete-mailbox" data-id="${mb.id}">حذف الصندوق</button>
           </div>
         </div>
         <div class="mb-links" data-mb="${mb.id}"></div>
@@ -659,6 +659,7 @@ async function addMailbox() {
 }
 
 async function deleteMailbox(id) {
+  if (!confirm('حذف الصندوق وكل روابطه؟ بعدها تقدر تضيف صندوق ثاني (تطبيق ثاني).')) return;
   const r = await apiFetch('/api/mailboxes/' + id, { method: 'DELETE' });
   if (r.ok) {
     toast('تم حذف الصندوق ✓');
