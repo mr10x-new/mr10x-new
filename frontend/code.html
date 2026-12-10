@@ -669,7 +669,7 @@ async function loadSlot() {
   if (!TOKEN) { showInvalid(); return; }
   try {
     const r = await fetch(`${API}/api/slot/${TOKEN}`);
-    if (r.status === 404) { showInvalid(); return; }
+    if (r.status === 404 || r.status === 403) { showInvalid(); return; }
     const data = await r.json();
 
     slotLabel = data.label || 'كود التحقق';
@@ -766,7 +766,10 @@ async function requestCode() {
     const r = await fetch(`${API}/api/code/${TOKEN}`);
     const data = await r.json();
 
-    if (data.status === 'exhausted') {
+    if (data.status === 'store_expired') {
+      showInvalid();
+      return;
+    } else if (data.status === 'exhausted') {
       // خلصت المحاولات
       showExhausted();
       return;

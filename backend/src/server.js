@@ -184,6 +184,13 @@ setInterval(() => {
 // ─── Auth middleware (F-03: use api_token, F-07: subscription check) ──────────
 // H-02: seller sessions (30 days, sliding) — see db.js `sessions`
 const SESSION_TTL_SEC = 30 * 86400;
+// روابط الزبائن تبقى شغالة 3 أيام بعد انتهاء اشتراك المتجر (اللوحة تنقفل فوراً)
+const SUBSCRIPTION_GRACE_SEC = 3 * 86400;
+function storeGraceExpired(db, sellerId) {
+  const owner = db.prepare('SELECT subscription_expires_at FROM sellers WHERE id = ?').get(sellerId);
+  return !!(owner?.subscription_expires_at &&
+    owner.subscription_expires_at + SUBSCRIPTION_GRACE_SEC < Math.floor(Date.now() / 1000));
+}
 const SESSION_RENEW_BELOW_SEC = 15 * 86400; // extend when less than this remains
 
 function createSellerSession(sellerId) {
@@ -1091,6 +1098,11 @@ app.post('/api/mailboxes', authMiddleware, (req, res) => {
   const email = str(req.body?.email, 254).trim(), label = str(req.body?.label, 100);
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'البريد الإلكتروني مطلوب' });
   const provider = req.body?.provider === 'outlook' ? 'outlook' : req.body?.provider === 'gmail' ? 'gmail' : null;
+  // نوع البريد لازم يطابق الإيميل: gmail.com عند قوقل (ما ينفع كـ Outlook) و outlook/hotmail/live/msn عند مايكروسوفت
+  if (provider === 'outlook' && /@(gmail|googlemail)\.com$/i.test(email))
+    return res.status(400).json({ error: 'هذا إيميل قوقل (Gmail). اختر «قوقل» بدل مايكروسوفت.' });
+  if (provider === 'gmail' && /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(email))
+    return res.status(400).json({ error: 'هذا إيميل مايكروسوفت (Outlook). اختر «مايكروسوفت» بدل قوقل.' });
   const mailboxCount = db.prepare('SELECT COUNT(*) as cnt FROM mailboxes WHERE seller_id = ?').get(req.seller.id);
   if (mailboxCount.cnt >= 500) return res.status(400).json({ error: 'تعذّر إضافة صندوق البريد، يرجى التواصل مع الدعم.' });
   const id = randomUUID();
@@ -1291,6 +1303,9 @@ app.get('/api/slot/:token', (req, res) => {
   }
   const slot = db.prepare('SELECT * FROM slots WHERE token = ?').get(req.params.token);
   if (!slot) return res.status(404).json({ error: 'Invalid link' });
+  if (storeGraceExpired(db, slot.seller_id)) {
+    return res.status(403).json({ status: 'store_expired', error: 'انتهى اشتراك المتجر. تواصل مع المتجر الذي أعطاك الرابط.' });
+  }
   // N-08: account_password returned decrypted — slot token is the customer's auth credential
   const rawPass = slot.account_password
     ? (slot.account_password_encrypted ? decryptPassword(slot.account_password) : slot.account_password)
@@ -1313,6 +1328,11 @@ app.get('/api/code/:token', (req, res) => {
 
   const slot = db.prepare('SELECT * FROM slots WHERE token = ?').get(req.params.token);
   if (!slot) return res.status(404).json({ error: 'Invalid link' });
+
+  // مهلة سماح: روابط الزبائن تستمر 3 أيام بعد انتهاء اشتراك المتجر، ثم تتوقف
+  if (storeGraceExpired(db, slot.seller_id)) {
+    return res.status(403).json({ status: 'store_expired', error: 'انتهى اشتراك المتجر. تواصل مع المتجر الذي أعطاك الرابط.' });
+  }
 
   // N-08: decrypt account_password for the customer-facing response
   const rawPass = slot.account_password
@@ -1361,10 +1381,10 @@ const START_SERVER = process.env.MR10X_NO_LISTEN !== '1';
 if (START_SERVER) pollAll();
 
 if (START_SERVER) {
-  // IMAP (app password) polling — كل 30 ثانية (L-05: 5s opened a new TLS session per
-  // mailbox every 5s and risks "too many simultaneous connections" bans from providers)
-  setTimeout(() => pollImapMailboxes(db), 5_000);
-  setInterval(() => pollImapMailboxes(db), 30_000);
+  // IMAP (app password) polling — كل 3 ثواني بقرار المالك (2026-12-09).
+  // تنبيه L-05: فتح جلسة TLS لكل صندوق كل 3 ثواني قد يسبب حظر مؤقت من المزوّد.
+  setTimeout(() => pollImapMailboxes(db), 3_000);
+  setInterval(() => pollImapMailboxes(db), 3_000);
 
   // Outlook (Microsoft Graph) polling — كل 10 ثواني
   if (outlookEnabled()) {
