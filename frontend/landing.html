@@ -150,6 +150,13 @@
       font-size: clamp(15px, 2vw, 18px); color: var(--muted);
       max-width: 500px; margin: 0 auto 40px; font-weight: 400; line-height: 1.75;
     }
+    /* demo video lightbox */
+    .vid-modal { position: fixed; inset: 0; background: rgba(3,8,18,.92); display: none; align-items: center; justify-content: center; z-index: 9999; padding: 16px; }
+    .vid-modal.open { display: flex; }
+    .vid-box { width: min(1100px, 100%); position: relative; }
+    .vid-box video { width: 100%; border-radius: 16px; background: #000; box-shadow: 0 20px 60px rgba(0,0,0,.6); }
+    .vid-close { position: absolute; top: -44px; left: 0; background: none; border: 1px solid rgba(255,255,255,.3); color: #fff; border-radius: 999px; padding: 6px 16px; cursor: pointer; font-family: inherit; font-size: 14px; }
+    .vid-close:hover { border-color: #f59f0b; color: #f59f0b; }
     .hero-btns { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
 
     /* mock widget */
@@ -465,7 +472,7 @@
 
   <div class="hero-btns">
     <a href="index.html?register=1" class="btn btn-primary btn-lg">ابدأ مجاناً</a>
-    <a href="#how" class="btn btn-outline btn-lg">شوف كيف يشتغل</a>
+    <a href="#how" class="btn btn-outline btn-lg" id="btn-demo-video">▶ شوف كيف يشتغل</a>
   </div>
 
   <div class="hero-mockup">
@@ -819,6 +826,25 @@ function toggleFaq(el) {
   document.querySelectorAll('.faq-item.open').forEach(i => i.classList.remove('open'));
   if (!wasOpen) item.classList.add('open');
 }
+</script>
+<div class="vid-modal" id="vid-modal" role="dialog" aria-label="فيديو شرح Mr10x">
+  <div class="vid-box">
+    <button class="vid-close" id="vid-close" type="button">✕ إغلاق</button>
+    <video id="vid-player" controls playsinline preload="none" poster="video/mr10x-demo-poster.jpg">
+      <source src="video/mr10x-demo.mp4" type="video/mp4">
+    </video>
+  </div>
+</div>
+<script>
+(function(){
+  var m=document.getElementById('vid-modal'), v=document.getElementById('vid-player'), b=document.getElementById('btn-demo-video');
+  if(!m||!v||!b) return;
+  function close(){ m.classList.remove('open'); v.pause(); document.body.style.overflow=''; }
+  b.addEventListener('click', function(e){ e.preventDefault(); m.classList.add('open'); document.body.style.overflow='hidden'; v.play().catch(function(){}); });
+  document.getElementById('vid-close').addEventListener('click', close);
+  m.addEventListener('click', function(e){ if(e.target===m) close(); });
+  document.addEventListener('keydown', function(e){ if(e.key==='Escape' && m.classList.contains('open')) close(); });
+})();
 </script>
 </body>
 </html>
