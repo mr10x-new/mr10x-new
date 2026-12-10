@@ -117,6 +117,15 @@ migrate(`ALTER TABLE slots ADD COLUMN account_password TEXT DEFAULT ''`);
 migrate(`ALTER TABLE sellers ADD COLUMN phone TEXT DEFAULT ''`);
 migrate(`ALTER TABLE sellers ADD COLUMN status TEXT DEFAULT 'pending'`);
 migrate(`ALTER TABLE slots ADD COLUMN code_attempts INTEGER DEFAULT 0`);
+// Lists (e.g. "Netflix") group a seller's links; used_at marks a link whose customer already received a code
+db.exec(`CREATE TABLE IF NOT EXISTS lists (
+  id         TEXT PRIMARY KEY,
+  seller_id  TEXT NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  created_at INTEGER DEFAULT (unixepoch())
+)`);
+migrate(`ALTER TABLE slots ADD COLUMN list_id TEXT DEFAULT NULL`);
+migrate(`ALTER TABLE slots ADD COLUMN used_at INTEGER DEFAULT NULL`);
 migrate(`ALTER TABLE sellers ADD COLUMN subscription_expires_at INTEGER DEFAULT NULL`);
 // plan_type: 'plan1' = 1 slot فقط | 'plan2' = غير محدود | 'plan3' = كل الميزات (غير محدود)
 migrate(`ALTER TABLE sellers ADD COLUMN plan_type TEXT DEFAULT 'plan2'`);
