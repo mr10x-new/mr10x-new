@@ -300,6 +300,8 @@ async function loadProfile() {
 
   const planNames = { plan1: 'أساسية', plan2: 'احترافية', plan3: 'متقدمة' };
   planEl.textContent = planNames[me.plan] || me.plan || '';
+  sellerPlan = me.plan || '';
+  decorateMailboxCards();
 
   const msg = encodeURIComponent(`مرحباً، أريد تجديد اشتراكي في MR10X - ${me.name || ''}`);
   document.getElementById('renew-wa-link').href = `https://wa.me/${RENEWAL_WHATSAPP}?text=${msg}`;
@@ -916,6 +918,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
 // ── Mailbox cards: click an email to see its new / used links ───────────────
+let sellerPlan = '';
 const mbOpen = new Set();
 const mbTab = {};
 
@@ -935,9 +938,9 @@ function decorateMailboxCards() {
       </div>
       <div class="mb-body ${open ? 'open' : ''}">
         <div class="mb-gen">
-          <div class="mb-gen-t">+ إضافة روابط لهذا الإيميل</div>
+          <div class="mb-gen-t">+ إضافة روابط لهذا الإيميل${sellerPlan === 'plan1' ? ` <span class="mb-left">باقي لك ${Math.max(0, 3 - mine.length)} من 3 روابط</span>` : ''}</div>
           <div class="mb-gen-row">
-            <div><label>كم رابط؟</label><input type="number" min="1" max="50" value="5" dir="ltr" data-f="count"></div>
+            <div><label>كم رابط؟</label><input type="number" min="1" max="${sellerPlan === 'plan1' ? Math.max(1, 3 - mine.length) : 50}" value="${sellerPlan === 'plan1' ? Math.max(1, 3 - mine.length) : 5}" dir="ltr" data-f="count"></div>
             <div><label>إيميل الحساب (اللي يدخل فيه الزبون)</label><input type="email" dir="ltr" data-f="email" value="${escapeHtml(mbEmailOf(id))}"></div>
             <div><label>باسورد الحساب</label><input type="text" dir="ltr" autocomplete="off" data-f="pass" placeholder="اختياري"></div>
             <div><label>اسم (اختياري)</label><input type="text" data-f="label" placeholder="مثلاً: نتفليكس"></div>

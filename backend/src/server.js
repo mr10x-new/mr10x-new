@@ -186,6 +186,7 @@ setInterval(() => {
 const SESSION_TTL_SEC = 30 * 86400;
 // روابط الزبائن تبقى شغالة 3 أيام بعد انتهاء اشتراك المتجر (اللوحة تنقفل فوراً)
 const SUBSCRIPTION_GRACE_SEC = 3 * 86400;
+const PLAN1_LINKS_PER_MAILBOX = 3;
 function storeGraceExpired(db, sellerId) {
   const owner = db.prepare('SELECT subscription_expires_at FROM sellers WHERE id = ?').get(sellerId);
   return !!(owner?.subscription_expires_at &&
@@ -1279,11 +1280,13 @@ app.post('/api/slots', authMiddleware, (req, res) => {
 
   const seller = db.prepare('SELECT plan_type FROM sellers WHERE id = ?').get(req.seller.id);
   const planType = seller?.plan_type || 'plan2';
+  // Plan 1 (30 SAR): at most PLAN1_LINKS_PER_MAILBOX links in each mailbox; deleting a link frees its place
   if (planType === 'plan1') {
-    const existingCount = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ?').get(req.seller.id).n;
-    if (existingCount >= 1)
-      return res.status(403).json({ error: 'plan_limit', message: 'باقتك تسمح بتطبيق واحد فقط. يرجى الترقية للباقة الثانية أو الثالثة.' });
-    n = 1;
+    const inMailbox = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ? AND mailbox_id = ?').get(req.seller.id, mailbox_id).n;
+    const left = PLAN1_LINKS_PER_MAILBOX - inMailbox;
+    if (left <= 0)
+      return res.status(403).json({ error: 'plan_limit', message: `باقتك الأساسية تسمح بـ ${PLAN1_LINKS_PER_MAILBOX} روابط في كل صندوق. احذف رابط أو رقِّ باقتك.` });
+    n = Math.min(n, left);
   }
 
   const created = [];
