@@ -261,7 +261,7 @@ async function apiFetch(path, opts = {}) {
 }
 
 async function loadAll() {
-  await Promise.all([loadMailboxes(), loadSlots(), loadProfile()]);
+  await Promise.all([loadMailboxes(), loadSlots(), loadLists(), loadProfile()]);
 }
 
 const RENEWAL_WHATSAPP = '966580198626';
@@ -364,15 +364,15 @@ async function loadMailboxes() {
     const isImap = !isConnected && !isMs && !!mb.imap_connected;
     const isMsEmail = mb.provider ? mb.provider === 'outlook' : /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(mb.email || '');
     const badge = isConnected
-      ? `<span class="badge badge-green">Gmail متصل</span>`
+      ? `<span class="badge badge-green">✓ حسابك مربوط في جوجل</span>`
       : isMs
         ? (mb.status === 'error'
             ? `<span class="badge badge-red" title="${escapeHtml(mb.last_error || '')}">فشل الاتصال</span>`
-            : `<span class="badge badge-green">Outlook متصل</span>`)
+            : `<span class="badge badge-green">✓ حسابك مربوط في مايكروسوفت (Outlook)</span>`)
       : isImap
         ? (mb.status === 'error'
             ? `<span class="badge badge-red" title="${escapeHtml(mb.last_error || '')}">فشل الاتصال</span>`
-            : `<span class="badge badge-green">متصل بكلمة تطبيق</span>`)
+            : `<span class="badge badge-green">${/@(gmail|googlemail)\.com$/i.test(mb.email || '') ? '✓ حسابك مربوط في جوجل' : '✓ حسابك مربوط'}</span>`)
         : `<span class="badge badge-muted">غير متصل</span>`;
     const connectBtn = isConnected
       ? `<button class="btn-sm danger" data-action="disconnect-gmail" data-id="${mb.id}">قطع الاتصال</button>`
@@ -399,8 +399,10 @@ async function loadMailboxes() {
             <button class="btn-sm danger" data-action="delete-mailbox" data-id="${mb.id}">حذف</button>
           </div>
         </div>
+        <div class="mb-links" data-mb="${mb.id}"></div>
       </div>`;
   }).join('');
+  decorateMailboxCards();
 }
 
 async function connectOutlook(mailboxId) {
@@ -505,6 +507,9 @@ async function loadSlots() {
   const r = await apiFetch('/api/slots');
   if (!r.ok) return;
   const list = await r.json();
+  slotsCache = list;
+  renderLists();
+  decorateMailboxCards();
 
   const countEl = document.getElementById('slots-count');
   countEl.textContent = list.length ? `${list.length} رابط` : '';
@@ -531,7 +536,7 @@ async function loadSlots() {
             <div class="card-icon">🔗</div>
             <div class="card-info">
               <div class="card-name">${escapeHtml(sl.label || 'رابط')}</div>
-              <div class="card-meta">${escapeHtml(sl.account_email || '')}</div>
+              <div class="card-meta">${escapeHtml(sl.account_email || '')} ${sl.used_at ? '<span class="pill used">مستعمل</span>' : ''}</div>
             </div>
           </div>
           <div class="card-actions">
@@ -673,11 +678,14 @@ function autoFillSlotEmail() {
   if (chosen) emailInput.value = String(chosen.email || '');
 }
 
-function openAddSlot() {
+function openAddSlot(listId) {
   if (!mailboxCache.length) { toast('أضف صندوق إيميل أولاً'); return; }
   const sel = document.getElementById('slot-mailbox');
   const mbType = m => (m.ms_connected || m.provider === 'outlook' || (!m.provider && /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(m.email || ''))) ? 'Outlook' : 'Gmail';
   sel.innerHTML = mailboxCache.map(m => `<option value="${m.id}">${escapeHtml(m.email)} (${mbType(m)})</option>`).join('');
+  const ls = document.getElementById('slot-list');
+  ls.innerHTML = '<option value="">بدون قائمة</option>' + listsCache.map(l => `<option value="${l.id}">${escapeHtml(l.name)}</option>`).join('');
+  ls.value = (typeof listId === 'string' && listsCache.some(l => l.id === listId)) ? listId : '';
   document.getElementById('slot-label').value = '';
   document.getElementById('slot-account-pass').value = '';
   document.getElementById('slot-count').value = '1';
@@ -699,7 +707,7 @@ async function addSlot() {
 
   const r = await apiFetch('/api/slots', {
     method: 'POST',
-    body: JSON.stringify({ mailbox_id, label, count: Number(count), account_email, account_password })
+    body: JSON.stringify({ mailbox_id, label, count: Number(count), account_email, account_password, list_id: document.getElementById('slot-list').value || undefined })
   });
   const data = await r.json();
   if (!r.ok) {
@@ -713,7 +721,9 @@ async function addSlot() {
     return;
   }
   closeModal('add-slot-modal');
-  switchTab('slots', document.querySelectorAll('.tab')[1]);
+  const madeInList = !!document.getElementById('slot-list').value;
+  switchTab(madeInList ? 'lists' : 'slots', document.querySelectorAll('.tab')[madeInList ? 2 : 1]);
+  loadLists();
   loadSlots();
   toast(`تم إنشاء ${data.length} رابط ✓`);
 }
@@ -773,4 +783,189 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     document.querySelectorAll('.modal-overlay.open').forEach(m => m.classList.remove('open'));
   }
+});
+
+// ── Lists ──────────────────────────────────────────────────────────────────
+let listsCache = [];
+let slotsCache = [];
+
+async function loadLists() {
+  const r = await apiFetch('/api/lists');
+  if (!r.ok) return;
+  listsCache = await r.json();
+  renderLists();
+}
+
+function slotUrlOf(sl) { return sl.url || (window.location.origin + '/code.html?t=' + sl.token); }
+
+function renderListGroups(slots) {
+  if (!slots.length) return '<div class="grp-empty">لا توجد روابط في هذه القائمة بعد</div>';
+  // group by mailbox email, keep a stable order (oldest link first inside each email)
+  const groups = new Map();
+  [...slots].sort((a, b) => (a.created_at || 0) - (b.created_at || 0)).forEach(sl => {
+    const key = sl.mailbox_email || '—';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(sl);
+  });
+  return [...groups.entries()].map(([email, items]) => {
+    const fresh = items.filter(x => !x.used_at).length;
+    return `
+      <div class="grp">
+        <div class="grp-hd">
+          <div class="grp-email">${escapeHtml(email)}</div>
+          <button class="btn-sm" data-action="copy-fresh" data-email="${escapeHtml(email)}">نسخ الجديدة (${fresh})</button>
+        </div>
+        ${items.map(sl => `
+          <div class="lk ${sl.used_at ? 'used' : ''}">
+            <span class="pill ${sl.used_at ? 'used' : 'new'}">${sl.used_at ? 'مستعمل' : 'جديد'}</span>
+            <div class="lk-url" title="${escapeHtml(sl.label || '')}">${escapeHtml(slotUrlOf(sl))}</div>
+            <button class="btn-sm" data-action="copy-link" data-url="${escapeHtml(slotUrlOf(sl))}">نسخ</button>
+            <button class="btn-sm" data-action="toggle-used" data-id="${sl.id}" data-used="${sl.used_at ? '1' : '0'}">${sl.used_at ? 'رجّعه جديد' : 'علّمه مستعمل'}</button>
+          </div>`).join('')}
+      </div>`;
+  }).join('');
+}
+
+function renderLists() {
+  const wrap = document.getElementById('lists-wrap');
+  if (!wrap) return;
+  const countEl = document.getElementById('lists-count');
+  if (countEl) countEl.textContent = listsCache.length ? `${listsCache.length} قائمة` : '';
+  const unlisted = slotsCache.filter(sl => !sl.list_id || !listsCache.some(l => l.id === sl.list_id));
+  if (!listsCache.length && !unlisted.length) return; // keep the empty state from the HTML
+
+  const card = (id, name, slots, own) => {
+    const used = slots.filter(x => x.used_at).length;
+    const pct = slots.length ? Math.round(used / slots.length * 100) : 0;
+    return `
+      <details class="list-card" open data-list="${id}">
+        <summary>
+          <div>
+            <div class="list-name">${escapeHtml(name)}</div>
+            <div class="list-prog">${used} مستعمل من ${slots.length} رابط</div>
+            <div class="list-bar"><i style="width:${pct}%"></i></div>
+          </div>
+          ${own ? `<div class="list-actions">
+            <button class="btn-sm" data-action="list-add" data-id="${id}">+ رابط</button>
+            <button class="btn-sm" data-action="list-rename" data-id="${id}" data-name="${escapeHtml(name)}">تسمية</button>
+            <button class="btn-sm danger" data-action="list-delete" data-id="${id}" data-name="${escapeHtml(name)}">حذف</button>
+          </div>` : ''}
+        </summary>
+        <div class="list-body">${renderListGroups(slots)}</div>
+      </details>`;
+  };
+
+  wrap.innerHTML =
+    listsCache.map(l => card(l.id, l.name, slotsCache.filter(sl => sl.list_id === l.id), true)).join('') +
+    (unlisted.length ? card('', 'روابط بدون قائمة', unlisted, false) : '');
+}
+
+function openListModal(id, name) {
+  document.getElementById('list-edit-id').value = id || '';
+  document.getElementById('list-name').value = name || '';
+  document.getElementById('list-modal-title').textContent = id ? 'تسمية القائمة' : 'قائمة جديدة';
+  document.getElementById('list-err').style.display = 'none';
+  openModal('list-modal');
+  setTimeout(() => document.getElementById('list-name').focus(), 50);
+}
+
+async function saveList() {
+  const id = document.getElementById('list-edit-id').value;
+  const name = document.getElementById('list-name').value.trim();
+  const errEl = document.getElementById('list-err');
+  errEl.style.display = 'none';
+  if (!name) { errEl.textContent = 'اكتب اسم القائمة'; errEl.style.display = 'block'; return; }
+  const r = await apiFetch(id ? '/api/lists/' + id : '/api/lists', { method: id ? 'PATCH' : 'POST', body: JSON.stringify({ name }) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { errEl.textContent = data.message || data.error || 'تعذّر الحفظ'; errEl.style.display = 'block'; return; }
+  closeModal('list-modal');
+  await loadLists();
+  toast(id ? 'تم تغيير الاسم ✓' : 'تم إنشاء القائمة ✓');
+}
+
+async function toggleUsed(id, makeUsed) {
+  const r = await apiFetch('/api/slots/' + id + '/used', { method: 'PATCH', body: JSON.stringify({ used: makeUsed }) });
+  if (r.ok) loadSlots(); else toast('تعذّر التحديث');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const wrap = document.getElementById('lists-wrap');
+  if (!wrap) return;
+  wrap.addEventListener('click', async e => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    e.preventDefault(); // buttons live inside <summary>
+    const { action, id, url, name, email } = btn.dataset;
+    if (action === 'copy-link') copyLink(url);
+    else if (action === 'toggle-used') toggleUsed(id, btn.dataset.used !== '1');
+    else if (action === 'list-add') openAddSlot(id);
+    else if (action === 'list-rename') openListModal(id, name);
+    else if (action === 'list-delete') {
+      if (!confirm(`حذف القائمة «${name}»؟ الروابط ما تنحذف، بس تصير بدون قائمة.`)) return;
+      const r = await apiFetch('/api/lists/' + id, { method: 'DELETE' });
+      if (r.ok) { await loadLists(); await loadSlots(); toast('تم حذف القائمة'); }
+    } else if (action === 'copy-fresh') {
+      const card = btn.closest('.list-card');
+      const lid = card ? card.dataset.list : '';
+      const urls = slotsCache.filter(sl => (lid ? sl.list_id === lid : (!sl.list_id || !listsCache.some(l => l.id === sl.list_id))) && (sl.mailbox_email || '—') === email && !sl.used_at).map(slotUrlOf);
+      if (!urls.length) { toast('ما فيه روابط جديدة'); return; }
+      navigator.clipboard.writeText(urls.join('\n')).then(() => toast(`تم نسخ ${urls.length} رابط ✓`));
+    }
+  });
+});
+
+
+// ── Mailbox cards: click an email to see its new / used links ───────────────
+const mbOpen = new Set();
+const mbTab = {};
+
+function decorateMailboxCards() {
+  document.querySelectorAll('#mailboxes-list .mb-links').forEach(box => {
+    const id = box.dataset.mb;
+    const mine = slotsCache.filter(sl => sl.mailbox_id === id);
+    const fresh = mine.filter(x => !x.used_at), used = mine.filter(x => x.used_at);
+    const open = mbOpen.has(id), tab = mbTab[id] || 'new';
+    const shown = tab === 'used' ? used : fresh;
+    box.innerHTML = `
+      <div class="mb-sum" data-action="mb-toggle" data-id="${id}">
+        <span class="pill new">${fresh.length} جديد</span>
+        <span class="pill used">${used.length} مستعمل</span>
+        <span class="mb-hint">${open ? 'إخفاء الروابط' : 'اضغط لعرض الروابط'}</span>
+        <i class="mb-chev ${open ? 'open' : ''}">⌄</i>
+      </div>
+      <div class="mb-body ${open ? 'open' : ''}">
+        <div class="mb-tabs">
+          <button class="mb-tab ${tab === 'new' ? 'on' : ''}" data-action="mb-tab" data-id="${id}" data-tab="new">جديدة (${fresh.length})</button>
+          <button class="mb-tab ${tab === 'used' ? 'on' : ''}" data-action="mb-tab" data-id="${id}" data-tab="used">مستعملة (${used.length})</button>
+          <span style="flex:1"></span>
+          ${tab === 'new' && fresh.length ? `<button class="btn-sm" data-action="mb-copy-fresh" data-id="${id}">نسخ الجديدة</button>` : ''}
+        </div>
+        ${shown.length ? shown.map(sl => `
+          <div class="lk ${sl.used_at ? 'used' : ''}">
+            <span class="pill ${sl.used_at ? 'used' : 'new'}">${sl.used_at ? 'مستعمل' : 'جديد'}</span>
+            <div class="lk-url" title="${escapeHtml(sl.label || '')}">${escapeHtml(slotUrlOf(sl))}</div>
+            <button class="btn-sm" data-action="mb-copy" data-url="${escapeHtml(slotUrlOf(sl))}">نسخ</button>
+          </div>`).join('') : `<div class="grp-empty">${tab === 'used' ? 'ما فيه روابط مستعملة' : 'ما فيه روابط جديدة — أضف رابط'}</div>`}
+      </div>`;
+  });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const wrap = document.getElementById('mailboxes-list');
+  if (!wrap) return;
+  wrap.addEventListener('click', e => {
+    const el = e.target.closest('[data-action^="mb-"]');
+    if (!el) return;
+    const { action, id, tab, url } = el.dataset;
+    if (action === 'mb-toggle') { mbOpen.has(id) ? mbOpen.delete(id) : mbOpen.add(id); }
+    else if (action === 'mb-tab') { mbTab[id] = tab; mbOpen.add(id); }
+    else if (action === 'mb-copy') { copyLink(url); return; }
+    else if (action === 'mb-copy-fresh') {
+      const urls = slotsCache.filter(sl => sl.mailbox_id === id && !sl.used_at).map(slotUrlOf);
+      if (!urls.length) { toast('ما فيه روابط جديدة'); return; }
+      navigator.clipboard.writeText(urls.join('\n')).then(() => toast(`تم نسخ ${urls.length} رابط ✓`));
+      return;
+    }
+    decorateMailboxCards();
+  });
 });

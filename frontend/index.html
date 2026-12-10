@@ -967,6 +967,50 @@ body {
 
   .card-actions { width: 100%; justify-content: flex-end; }
 }
+
+/* ── Lists ── */
+.list-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 14px; overflow: hidden; }
+.list-card > summary { list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px; }
+.list-card > summary::-webkit-details-marker { display: none; }
+.list-name { font-weight: 800; font-size: 1.02rem; }
+.list-prog { font-size: 0.78rem; color: var(--muted); margin-top: 3px; }
+.list-bar { height: 4px; background: var(--surface2); border-radius: 4px; margin-top: 8px; overflow: hidden; width: 160px; }
+.list-bar > i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.list-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.list-body { padding: 4px 16px 16px; border-top: 1px solid var(--border); }
+.grp { margin-top: 18px; }
+.grp + .grp { margin-top: 26px; padding-top: 18px; border-top: 1px dashed rgba(255,255,255,0.08); }
+.grp-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.grp-email { font-family: monospace; font-size: 0.86rem; color: var(--accent2); direction: ltr; unicode-bidi: plaintext; word-break: break-all; }
+.lk { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--surface2); border-radius: 10px; margin-bottom: 6px; }
+.lk-url { flex: 1; font-family: monospace; font-size: 0.74rem; direction: ltr; text-align: left; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lk.used .lk-url { opacity: 0.45; }
+.lk.used .lk-url { text-decoration: line-through; }
+.pill { font-size: 0.7rem; font-weight: 700; padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+.pill.new { background: rgba(34,197,94,0.12); color: var(--green); }
+.pill.used { background: rgba(239,68,68,0.12); color: var(--red); }
+.grp-empty { font-size: 0.8rem; color: var(--muted); padding: 6px 2px; }
+
+/* ── Mailbox links + steps ── */
+.mb-links { border-top: 1px solid var(--border); }
+.mb-sum { display: flex; align-items: center; gap: 8px; padding: 10px 16px; cursor: pointer; transition: background .15s; }
+.mb-sum:hover { background: rgba(255,255,255,0.025); }
+.mb-hint { flex: 1; font-size: 0.76rem; color: var(--muted); }
+.mb-chev { font-style: normal; color: var(--muted); font-size: 1.1rem; transition: transform .25s; display: inline-block; }
+.mb-chev.open { transform: rotate(180deg); }
+.mb-body { max-height: 0; overflow: hidden; transition: max-height .35s ease; padding: 0 16px; }
+.mb-body.open { max-height: 900px; overflow-y: auto; padding: 0 16px 14px; }
+.mb-tabs { display: flex; align-items: center; gap: 6px; margin: 4px 0 10px; }
+.mb-tab { font: inherit; font-size: 0.78rem; padding: 5px 12px; border-radius: 99px; border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; }
+.mb-tab.on { background: var(--accent-dim); color: var(--accent); border-color: var(--border-hover); }
+.steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 18px; }
+.step { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; display: flex; align-items: center; gap: 10px; transition: transform .2s, border-color .2s; }
+.step:hover { transform: translateY(-2px); border-color: var(--border-hover); }
+.step i { width: 28px; height: 28px; border-radius: 50%; background: var(--accent-dim); color: var(--accent); display: flex; align-items: center; justify-content: center; font-style: normal; font-weight: 800; font-size: .85rem; flex: none; }
+.step b { display: block; font-size: .86rem; } .step small { font-size: .72rem; color: var(--muted); }
+@media (max-width: 560px) { .steps { grid-template-columns: 1fr; } }
+.modal-warn { background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.35); color: #fca5a5; border-radius: 10px; padding: 10px 12px; font-size: .82rem; line-height: 1.6; margin: 12px 0 8px; }
+.modal-warn b { color: #f87171; }
 </style>
 </head>
 <body>
@@ -1115,10 +1159,18 @@ body {
   <!-- Content -->
   <div class="dash-content">
 
+    <!-- Steps -->
+    <div class="steps">
+      <div class="step"><i>1</i><div><b>اربط إيميل</b><small>Gmail أو Outlook</small></div></div>
+      <div class="step"><i>2</i><div><b>سوّ قائمة وروابط</b><small>مثلاً: نتفليكس</small></div></div>
+      <div class="step"><i>3</i><div><b>أرسل الرابط للزبون</b><small>والكود يوصله لحاله</small></div></div>
+    </div>
+
     <!-- Tabs -->
     <div class="tabs">
       <button class="tab active" onclick="switchTab('mailboxes', this)">📧 صناديق البريد</button>
       <button class="tab" onclick="switchTab('slots', this)">🔗 الروابط</button>
+      <button class="tab" onclick="switchTab('lists', this)">📋 القوائم</button>
     </div>
 
     <!-- Mailboxes Panel -->
@@ -1137,6 +1189,26 @@ body {
           <div class="empty-icon">📭</div>
           <div class="empty-title">لا توجد صناديق بريد</div>
           <div class="empty-sub">أضف صندوق بريد لبدء استقبال رموز OTP</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Lists Panel -->
+    <div class="tab-panel" id="panel-lists">
+      <div class="section-hd">
+        <div>
+          <div class="section-title">القوائم</div>
+          <div class="section-count" id="lists-count"></div>
+        </div>
+        <button class="btn-add" onclick="openListModal()">
+          <span>+</span> قائمة جديدة
+        </button>
+      </div>
+      <div id="lists-wrap">
+        <div class="empty-state">
+          <div class="empty-icon">📋</div>
+          <div class="empty-title">لا توجد قوائم</div>
+          <div class="empty-sub">سوّ قائمة (مثلاً: نتفليكس) وضف فيها روابطك مرتبة تحت كل إيميل</div>
         </div>
       </div>
     </div>
@@ -1241,10 +1313,32 @@ body {
         <label>اسم مميز (اختياري)</label>
         <input type="text" id="mb-label" placeholder="مثال: متجر علي">
       </div>
+      <div class="modal-warn">
+        <b>⚠ مهم:</b> لازم تربط <b>نفس الإيميل</b> اللي تكتبه هنا. ما ينفع تضيف إيميل وتربط إيميل ثاني.
+      </div>
       <div class="modal-hint">
-        اختر نوع البريد واكتب الإيميل. بعد الإضافة اضغط زر الربط على بطاقة الصندوق.
+        اختر نوع البريد واكتب الإيميل. بعد الإضافة اضغط زر الربط على بطاقة الصندوق، وبعدها يطلع «✓ حسابك مربوط».
       </div>
       <button class="btn-primary" style="margin-top:16px;" onclick="addMailbox()">إضافة الصندوق</button>
+    </div>
+  </div>
+</div>
+
+<!-- List (create / rename) -->
+<div class="modal-overlay" id="list-modal" onclick="if(event.target===this)closeModal('list-modal')">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title" id="list-modal-title">قائمة جديدة</span>
+      <button class="modal-close" onclick="closeModal('list-modal')">✕</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="list-edit-id">
+      <div class="modal-err" id="list-err"></div>
+      <div class="modal-field">
+        <label>اسم القائمة</label>
+        <input type="text" id="list-name" maxlength="60" placeholder="مثال: نتفليكس" onkeydown="if(event.key==='Enter')saveList()">
+      </div>
+      <button class="btn-primary" style="margin-top:4px;" onclick="saveList()">حفظ</button>
     </div>
   </div>
 </div>
@@ -1263,6 +1357,10 @@ body {
         <select id="slot-mailbox" onchange="autoFillSlotEmail()"></select>
       </div>
       <div class="modal-field">
+        <label>القائمة (اختياري)</label>
+        <select id="slot-list"></select>
+      </div>
+      <div class="modal-field">
         <label>اسم الزبون</label>
         <input type="text" id="slot-label" placeholder="مثال: متجر نون">
       </div>
@@ -1272,7 +1370,7 @@ body {
       </div>
       <div class="modal-field">
         <label>كلمة مرور الحساب</label>
-        <input type="password" id="slot-account-pass" placeholder="••••••••" dir="ltr">
+        <input type="password" id="slot-account-pass" placeholder="••••••••" dir="ltr" autocomplete="new-password">
       </div>
       <div class="modal-field">
         <label>عدد الروابط</label>

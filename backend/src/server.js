@@ -1202,11 +1202,45 @@ app.post('/api/inbound/:token', (req, res) => {
   res.json({ ok: true, extracted: true, code });
 });
 
+// ─── Lists (groups of links, e.g. "Netflix") ────────────────────────────────
+app.get('/api/lists', authMiddleware, (req, res) => {
+  res.json(db.prepare(`
+    SELECT l.id, l.name, l.created_at,
+           (SELECT COUNT(*) FROM slots s WHERE s.list_id = l.id) AS links,
+           (SELECT COUNT(*) FROM slots s WHERE s.list_id = l.id AND s.used_at IS NOT NULL) AS used
+    FROM lists l WHERE l.seller_id = ? ORDER BY l.created_at ASC, l.rowid ASC`).all(req.seller.id));
+});
+
+app.post('/api/lists', authMiddleware, (req, res) => {
+  const name = str((req.body || {}).name, 60).trim();
+  if (!name) return res.status(400).json({ error: 'name required' });
+  const n = db.prepare('SELECT COUNT(*) AS n FROM lists WHERE seller_id = ?').get(req.seller.id).n;
+  if (n >= 100) return res.status(403).json({ error: 'list_limit', message: 'وصلت الحد الأقصى للقوائم (100).' });
+  const id = randomUUID();
+  db.prepare('INSERT INTO lists (id, seller_id, name) VALUES (?, ?, ?)').run(id, req.seller.id, name);
+  res.json({ id, name, links: 0, used: 0 });
+});
+
+app.patch('/api/lists/:id', authMiddleware, (req, res) => {
+  const name = str((req.body || {}).name, 60).trim();
+  if (!name) return res.status(400).json({ error: 'name required' });
+  const r = db.prepare('UPDATE lists SET name = ? WHERE id = ? AND seller_id = ?').run(name, req.params.id, req.seller.id);
+  if (!r.changes) return res.status(404).json({ error: 'List not found' });
+  res.json({ ok: true });
+});
+
+// Deleting a list never deletes its links — they just become unlisted.
+app.delete('/api/lists/:id', authMiddleware, (req, res) => {
+  db.prepare('UPDATE slots SET list_id = NULL WHERE list_id = ? AND seller_id = ?').run(req.params.id, req.seller.id);
+  db.prepare('DELETE FROM lists WHERE id = ? AND seller_id = ?').run(req.params.id, req.seller.id);
+  res.json({ ok: true });
+});
+
 // ─── Slots ────────────────────────────────────────────────────────────────────
 app.get('/api/slots', authMiddleware, (req, res) => {
   const rows = db.prepare(`
     SELECT s.id, s.label, s.token, s.mailbox_id, s.created_at,
-           s.account_email,
+           s.account_email, s.list_id, s.used_at,
            m.email as mailbox_email,
            (SELECT code FROM codes WHERE slot_id = s.id ORDER BY received_at DESC, rowid DESC LIMIT 1) as latest_code
     FROM slots s JOIN mailboxes m ON m.id = s.mailbox_id
@@ -1219,6 +1253,9 @@ app.post('/api/slots', authMiddleware, (req, res) => {
   const b = req.body || {};
   const mailbox_id = str(b.mailbox_id, 64), label = str(b.label, 100), account_email = str(b.account_email, 254), account_password = str(b.account_password, 256);
   const count = Number.isFinite(Number(b.count)) ? Number(b.count) : 1;
+  const list_id = str(b.list_id, 64) || null;
+  if (list_id && !db.prepare('SELECT id FROM lists WHERE id = ? AND seller_id = ?').get(list_id, req.seller.id))
+    return res.status(404).json({ error: 'List not found' });
   if (!mailbox_id || !label) return res.status(400).json({ error: 'mailbox_id and label required' });
   const mailbox = db.prepare('SELECT id FROM mailboxes WHERE id = ? AND seller_id = ?').get(mailbox_id, req.seller.id);
   if (!mailbox) return res.status(404).json({ error: 'Mailbox not found' });
@@ -1255,9 +1292,9 @@ app.post('/api/slots', authMiddleware, (req, res) => {
   for (let i = 0; i < n; i++) {
     const id = randomUUID();
     const token = randomBytes(16).toString('hex'); // F-02: cryptographically secure slot token
-    db.prepare('INSERT INTO slots (id, seller_id, mailbox_id, label, token, account_email, account_password, account_password_encrypted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, req.seller.id, mailbox_id, label, token, account_email, encryptedAccountPassword, encryptedAccountPassword ? 1 : 0);
-    created.push({ id, token, label, account_email });
+    db.prepare('INSERT INTO slots (id, seller_id, mailbox_id, label, token, account_email, account_password, account_password_encrypted, list_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, req.seller.id, mailbox_id, label, token, account_email, encryptedAccountPassword, encryptedAccountPassword ? 1 : 0, list_id);
+    created.push({ id, token, label, account_email, list_id });
   }
   if (!onPaidSub) db.prepare('UPDATE sellers SET trial_links_created = trial_links_created + ? WHERE id = ?').run(created.length, req.seller.id);
   res.json(created);
@@ -1278,7 +1315,22 @@ app.patch('/api/slots/:id', authMiddleware, (req, res) => {
   }
   if (label !== undefined)
     db.prepare('UPDATE slots SET label = ? WHERE id = ?').run(label, req.params.id);
+  if (b.list_id !== undefined) {
+    const lid = str(b.list_id, 64) || null;
+    if (lid && !db.prepare('SELECT id FROM lists WHERE id = ? AND seller_id = ?').get(lid, req.seller.id))
+      return res.status(404).json({ error: 'List not found' });
+    db.prepare('UPDATE slots SET list_id = ? WHERE id = ?').run(lid, req.params.id);
+  }
   res.json({ ok: true });
+});
+
+// Seller can mark a link used / unused by hand (e.g. the link was handed to a customer outside Mr10x)
+app.patch('/api/slots/:id/used', authMiddleware, (req, res) => {
+  const used = !!(req.body || {}).used;
+  const r = db.prepare('UPDATE slots SET used_at = ? WHERE id = ? AND seller_id = ?')
+    .run(used ? Math.floor(Date.now() / 1000) : null, req.params.id, req.seller.id);
+  if (!r.changes) return res.status(404).json({ error: 'Slot not found' });
+  res.json({ ok: true, used });
 });
 
 app.patch('/api/slots/:id/reset', authMiddleware, (req, res) => {
@@ -1358,6 +1410,7 @@ app.get('/api/code/:token', (req, res) => {
 
   db.prepare('UPDATE slots SET code_attempts = code_attempts + 1 WHERE id = ?').run(slot.id);
   db.prepare('UPDATE codes SET viewed = 1 WHERE slot_id = ? AND code = ?').run(slot.id, code.code);
+  db.prepare('UPDATE slots SET used_at = COALESCE(used_at, ?) WHERE id = ?').run(Math.floor(Date.now() / 1000), slot.id);
 
   res.json({
     status: 'ready',
