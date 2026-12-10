@@ -399,8 +399,10 @@ async function loadMailboxes() {
             <button class="btn-sm danger" data-action="delete-mailbox" data-id="${mb.id}">حذف</button>
           </div>
         </div>
+        <div class="mb-links" data-mb="${mb.id}"></div>
       </div>`;
   }).join('');
+  decorateMailboxCards();
 }
 
 async function connectOutlook(mailboxId) {
@@ -507,6 +509,7 @@ async function loadSlots() {
   const list = await r.json();
   slotsCache = list;
   renderLists();
+  decorateMailboxCards();
 
   const countEl = document.getElementById('slots-count');
   countEl.textContent = list.length ? `${list.length} رابط` : '';
@@ -908,5 +911,61 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!urls.length) { toast('ما فيه روابط جديدة'); return; }
       navigator.clipboard.writeText(urls.join('\n')).then(() => toast(`تم نسخ ${urls.length} رابط ✓`));
     }
+  });
+});
+
+
+// ── Mailbox cards: click an email to see its new / used links ───────────────
+const mbOpen = new Set();
+const mbTab = {};
+
+function decorateMailboxCards() {
+  document.querySelectorAll('#mailboxes-list .mb-links').forEach(box => {
+    const id = box.dataset.mb;
+    const mine = slotsCache.filter(sl => sl.mailbox_id === id);
+    const fresh = mine.filter(x => !x.used_at), used = mine.filter(x => x.used_at);
+    const open = mbOpen.has(id), tab = mbTab[id] || 'new';
+    const shown = tab === 'used' ? used : fresh;
+    box.innerHTML = `
+      <div class="mb-sum" data-action="mb-toggle" data-id="${id}">
+        <span class="pill new">${fresh.length} جديد</span>
+        <span class="pill used">${used.length} مستعمل</span>
+        <span class="mb-hint">${open ? 'إخفاء الروابط' : 'اضغط لعرض الروابط'}</span>
+        <i class="mb-chev ${open ? 'open' : ''}">⌄</i>
+      </div>
+      <div class="mb-body ${open ? 'open' : ''}">
+        <div class="mb-tabs">
+          <button class="mb-tab ${tab === 'new' ? 'on' : ''}" data-action="mb-tab" data-id="${id}" data-tab="new">جديدة (${fresh.length})</button>
+          <button class="mb-tab ${tab === 'used' ? 'on' : ''}" data-action="mb-tab" data-id="${id}" data-tab="used">مستعملة (${used.length})</button>
+          <span style="flex:1"></span>
+          ${tab === 'new' && fresh.length ? `<button class="btn-sm" data-action="mb-copy-fresh" data-id="${id}">نسخ الجديدة</button>` : ''}
+        </div>
+        ${shown.length ? shown.map(sl => `
+          <div class="lk ${sl.used_at ? 'used' : ''}">
+            <span class="pill ${sl.used_at ? 'used' : 'new'}">${sl.used_at ? 'مستعمل' : 'جديد'}</span>
+            <div class="lk-url" title="${escapeHtml(sl.label || '')}">${escapeHtml(slotUrlOf(sl))}</div>
+            <button class="btn-sm" data-action="mb-copy" data-url="${escapeHtml(slotUrlOf(sl))}">نسخ</button>
+          </div>`).join('') : `<div class="grp-empty">${tab === 'used' ? 'ما فيه روابط مستعملة' : 'ما فيه روابط جديدة — أضف رابط'}</div>`}
+      </div>`;
+  });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const wrap = document.getElementById('mailboxes-list');
+  if (!wrap) return;
+  wrap.addEventListener('click', e => {
+    const el = e.target.closest('[data-action^="mb-"]');
+    if (!el) return;
+    const { action, id, tab, url } = el.dataset;
+    if (action === 'mb-toggle') { mbOpen.has(id) ? mbOpen.delete(id) : mbOpen.add(id); }
+    else if (action === 'mb-tab') { mbTab[id] = tab; mbOpen.add(id); }
+    else if (action === 'mb-copy') { copyLink(url); return; }
+    else if (action === 'mb-copy-fresh') {
+      const urls = slotsCache.filter(sl => sl.mailbox_id === id && !sl.used_at).map(slotUrlOf);
+      if (!urls.length) { toast('ما فيه روابط جديدة'); return; }
+      navigator.clipboard.writeText(urls.join('\n')).then(() => toast(`تم نسخ ${urls.length} رابط ✓`));
+      return;
+    }
+    decorateMailboxCards();
   });
 });
