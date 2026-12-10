@@ -459,7 +459,7 @@
   </symbol>
 </svg>
 
-<!-- Overlay countdown (5s) -->
+<!-- Overlay countdown (10s) -->
 <div id="overlay-countdown">
   <div class="overlay-ring">
     <svg class="progress-ring" width="126" height="126">
@@ -590,7 +590,7 @@ const TOKEN = params.get('t');
 
 const SHOW_DURATION = 45;
 const COOLDOWN = 10;
-const WARN_SECONDS = 5;
+const WARN_SECONDS = 10;
 
 let currentCode = '';
 let passVisible = false;
@@ -794,7 +794,7 @@ async function requestCode() {
   }
 }
 
-// ── 5s countdown overlay ───────────────────────────────────────────────────
+// ── 10s countdown overlay ───────────────────────────────────────────────────
 function showCountdown() {
   return new Promise(resolve => {
     const overlay = document.getElementById('overlay-countdown');
