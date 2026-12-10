@@ -934,6 +934,17 @@ function decorateMailboxCards() {
         <i class="mb-chev ${open ? 'open' : ''}">⌄</i>
       </div>
       <div class="mb-body ${open ? 'open' : ''}">
+        <div class="mb-gen">
+          <div class="mb-gen-t">+ إضافة روابط لهذا الإيميل</div>
+          <div class="mb-gen-row">
+            <div><label>كم رابط؟</label><input type="number" min="1" max="50" value="5" dir="ltr" data-f="count"></div>
+            <div><label>إيميل الحساب (اللي يدخل فيه الزبون)</label><input type="email" dir="ltr" data-f="email" value="${escapeHtml(mbEmailOf(id))}"></div>
+            <div><label>باسورد الحساب</label><input type="text" dir="ltr" autocomplete="off" data-f="pass" placeholder="اختياري"></div>
+            <div><label>اسم (اختياري)</label><input type="text" data-f="label" placeholder="مثلاً: نتفليكس"></div>
+          </div>
+          <button class="mb-gen-go" data-action="mb-gen" data-id="${id}">ولّد الروابط</button>
+          <div class="mb-gen-err"></div>
+        </div>
         <div class="mb-tabs">
           <button class="mb-tab ${tab === 'new' ? 'on' : ''}" data-action="mb-tab" data-id="${id}" data-tab="new">جديدة (${fresh.length})</button>
           <button class="mb-tab ${tab === 'used' ? 'on' : ''}" data-action="mb-tab" data-id="${id}" data-tab="used">مستعملة (${used.length})</button>
@@ -960,6 +971,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (action === 'mb-toggle') { mbOpen.has(id) ? mbOpen.delete(id) : mbOpen.add(id); }
     else if (action === 'mb-tab') { mbTab[id] = tab; mbOpen.add(id); }
     else if (action === 'mb-copy') { copyLink(url); return; }
+    else if (action === 'mb-gen') { generateLinks(el, id); return; }
     else if (action === 'mb-copy-fresh') {
       const urls = slotsCache.filter(sl => sl.mailbox_id === id && !sl.used_at).map(slotUrlOf);
       if (!urls.length) { toast('ما فيه روابط جديدة'); return; }
@@ -969,3 +981,33 @@ document.addEventListener('DOMContentLoaded', () => {
     decorateMailboxCards();
   });
 });
+
+
+function mbEmailOf(id) { const m = mailboxCache.find(x => x.id === id); return m ? String(m.email || '') : ''; }
+
+// Generate many links for one mailbox straight from its card (server caps 10 per request → batch)
+async function generateLinks(btn, mailboxId) {
+  const gen = btn.closest('.mb-gen');
+  const v = f => gen.querySelector(`[data-f="${f}"]`).value;
+  const errEl = gen.querySelector('.mb-gen-err');
+  errEl.style.display = 'none';
+  let want = Math.max(1, Math.min(50, Math.floor(Number(v('count'))) || 1));
+  const body = { mailbox_id: mailboxId, label: v('label').trim() || 'رابط', account_email: v('email').trim(), account_password: v('pass') };
+  btn.disabled = true; btn.textContent = 'جاري التوليد…';
+  let made = 0, err = '';
+  while (want > 0) {
+    const n = Math.min(10, want);
+    const r = await apiFetch('/api/slots', { method: 'POST', body: JSON.stringify({ ...body, count: n }) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { err = data.message || data.error || 'تعذّر التوليد'; break; }
+    made += data.length; want -= n;
+    if (data.length < n) break; // plan / trial limit reached
+  }
+  btn.disabled = false; btn.textContent = 'ولّد الروابط';
+  if (err) { errEl.textContent = err; errEl.style.display = 'block'; }
+  if (made) {
+    mbOpen.add(mailboxId); mbTab[mailboxId] = 'new';
+    await loadSlots();
+    toast(`تم توليد ${made} رابط ✓`);
+  }
+}
