@@ -856,6 +856,24 @@ app.get('/api/admin/sellers', adminMiddleware, (req, res) => {
   res.json(sellers);
 });
 
+// Stores whose free trial ended without subscribing, or whose subscription ran out — for follow-up on WhatsApp
+app.get('/api/admin/churned', adminMiddleware, (req, res) => {
+  const now = Math.floor(Date.now() / 1000);
+  const rows = db.prepare(`
+    SELECT s.id, s.name, s.email, s.phone, s.plan_type, s.created_at, s.subscription_expires_at,
+           (SELECT COUNT(*) FROM mailboxes m WHERE m.seller_id = s.id) AS mailboxes,
+           (SELECT COUNT(*) FROM slots sl WHERE sl.seller_id = s.id) AS links
+    FROM sellers s
+    WHERE s.status = 'active' AND (
+      (s.subscription_expires_at IS NULL AND s.created_at + 7 * 86400 < ?) OR
+      (s.subscription_expires_at IS NOT NULL AND s.subscription_expires_at < ?))`).all(now, now);
+  res.json(rows.map(r => ({
+    ...r,
+    kind: r.subscription_expires_at ? 'paid' : 'trial',
+    ended_at: r.subscription_expires_at || r.created_at + 7 * 86400,
+  })).sort((a, b) => b.ended_at - a.ended_at));
+});
+
 app.patch('/api/admin/sellers/:id/approve', adminMiddleware, (req, res) => {
   db.prepare('UPDATE sellers SET status = ? WHERE id = ?').run('active', req.params.id);
   res.json({ ok: true });
