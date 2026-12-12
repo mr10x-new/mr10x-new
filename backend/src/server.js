@@ -17,6 +17,7 @@ import {
   pollGmailMailboxes
 } from './gmail.js';
 import nodemailer from 'nodemailer';
+import { initLifecycle, runLifecycleEmails, verifyUnsubscribe } from './lifecycle.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -1434,6 +1435,28 @@ app.get('/api/code/:token', (req, res) => {
 // the admin stats) once at boot and then every 6 hours.
 try { purgeExpiredCodes(db); } catch (e) { console.error('[codes] purge failed:', e.message); }
 setInterval(() => { try { purgeExpiredCodes(db); } catch {} }, 6 * 60 * 60_000).unref();
+
+// ─── Purchase journey emails (sign-up → linked → links → paid) ───────────────
+initLifecycle(db);
+async function lifecycleTick() {
+  if (process.env.LIFECYCLE_EMAILS === '0' || process.env.MAIL_DRY_RUN === '1') return;
+  const hourRiyadh = (new Date().getUTCHours() + 3) % 24;
+  if (hourRiyadh < 10 || hourRiyadh >= 22) return; // no emails at night
+  try {
+    const n = await runLifecycleEmails(db, { send: sendEmail, base: process.env.BASE_URL || 'https://mr10x.co', secret: APP_SECRET });
+    if (n) console.log(`[lifecycle] sent ${n} journey email(s)`);
+  } catch (e) { console.error('[lifecycle]', e.message); }
+}
+setTimeout(lifecycleTick, 5 * 60_000).unref();
+setInterval(lifecycleTick, 60 * 60_000).unref();
+
+// One-click opt-out link from journey emails (signed, no login needed)
+app.get('/api/unsubscribe', (req, res) => {
+  const id = String(req.query.s || '').slice(0, 64), sig = String(req.query.sig || '');
+  if (!verifyUnsubscribe(APP_SECRET, id, sig)) return res.status(400).send('رابط غير صالح');
+  db.prepare('UPDATE sellers SET email_opt_out = 1 WHERE id = ?').run(id);
+  res.type('html').send('<!doctype html><html lang="ar" dir="rtl"><body style="font-family:Tahoma,sans-serif;background:#0e0e12;color:#eee;text-align:center;padding:60px">تم ✓ ما راح توصلك رسائل التذكير من Mr10x.</body></html>');
+});
 
 // ─── Polling ──────────────────────────────────────────────────────────────────
 // MR10X_NO_LISTEN=1 (tests): export the app without starting pollers or the listener.
