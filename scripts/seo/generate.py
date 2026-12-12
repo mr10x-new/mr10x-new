@@ -65,7 +65,7 @@ def head(title, desc, path, kw, extra_ld=None, og_type='website'):
 """
 
 FOOT = """</main>
-<footer>© Mr10x — <a href="/">الرئيسية</a> · <a href="/blog/">المدونة</a> · <a href="/privacy-policy.html">الخصوصية</a> · <a href="/terms.html">الشروط</a><br>Mr10x خدمة مستقلة وليست تابعة لأي من المنصات المذكورة.</footer>
+<footer>© Mr10x — <a href="/">الرئيسية</a> · <a href="/blog/">المدونة</a> · <a href="/privacy-policy.html">الخصوصية</a> · <a href="/terms.html">الشروط</a> · <a href="https://www.instagram.com/mr10x.co/" target="_blank" rel="noopener">انستقرام</a><br>Mr10x خدمة مستقلة وليست تابعة لأي من المنصات المذكورة.</footer>
 </body>
 </html>
 """
