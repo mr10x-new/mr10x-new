@@ -722,10 +722,6 @@
       <div class="num" id="stat-subscribers" style="color:#34d399">0</div>
       <div class="lbl">👥 المشتركون الفعّالون</div>
     </div>
-    <div class="stat-card" style="border-color:rgba(245,159,11,0.25)">
-      <div class="num" id="stat-revenue" style="color:var(--accent)">0 ريال</div>
-      <div class="lbl">💰 إيرادات Apple Pay</div>
-    </div>
   </div>
 
   <div class="tabs-container">
@@ -909,7 +905,6 @@ async function loadStats() {
     if (!r.ok) return;
     const d = await r.json();
     document.getElementById('stat-subscribers').textContent = d.activeSubs ?? 0;
-    document.getElementById('stat-revenue').textContent     = (d.applePayRevenue ?? 0) + ' ريال';
   } catch(e) {}
 }
 
