@@ -384,7 +384,7 @@ async function loadMailboxes() {
         ? `${mb.status === 'error' ? `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">إعادة الربط</button>` : ''}<button class="btn-sm danger" data-action="disconnect-imap" data-id="${mb.id}">قطع الاتصال</button>`
         : isMsEmail
           ? `<button class="btn-sm accent" data-action="connect-outlook" data-id="${mb.id}">ربط حسابك في مايكروسوفت (Outlook)</button>`
-          : `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">ربط حسابك في Gmail</button>`;
+          : `<button class="btn-sm accent" data-action="connect-imap" data-id="${mb.id}">${(mb.provider === 'other' || !/@(gmail|googlemail)\.com$/i.test(mb.email || '')) ? 'ربط الإيميل' : 'ربط حسابك في Gmail'}</button>`;
     return `
       <div class="card">
         <div class="card-row">
@@ -456,6 +456,23 @@ function openImapModal(mailboxId) {
   const isMs = /^(outlook|hotmail|live|msn)\./.test(domain);
   const isYahoo = /^(yahoo|ymail)\./.test(domain);
   const isApple = /^(icloud|me)\.com$/.test(domain);
+  const isGoogle = /^(gmail|googlemail)\.com$/.test(domain);
+  // أي دومين غير قوقل / مايكروسوفت / ياهو / آبل: دليل عام + خانة خادم IMAP اختيارية
+  // دومين خاص اختاره التاجر «قوقل» (Google Workspace): نفس دليل قوقل، لكن الخادم imap.gmail.com
+  const isWorkspace = !!mb && mb.provider === 'gmail' && !isGoogle;
+  const isGeneric = !isGoogle && !isMs && !isYahoo && !isApple && !isWorkspace;
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
+  show('imap-other-help', isGeneric);
+  show('imap-step-1', !isGeneric);
+  show('imap-step-2', !isGeneric);
+  show('imap-shot-3', !isGeneric);
+  show('imap-host-wrap', isGeneric || isWorkspace);
+  const hostIn = document.getElementById('imap-host');
+  if (hostIn) { hostIn.value = ''; hostIn.placeholder = isWorkspace ? 'imap.gmail.com' : (domain ? 'imap.' + domain : 'imap.example.com'); }
+  const cap3 = document.getElementById('imap-cap-3');
+  if (cap3) cap3.textContent = isGeneric
+    ? 'الصق كلمة مرور التطبيق (أو كلمة مرور الإيميل إذا مزوّدك ما يطلب كلمة تطبيق) في الخانة تحت، وبعدها اضغط «ربط الصندوق».'
+    : 'بتطلع لك كلمة من 16 حرف داخل المربع الأحمر. انسخها كلها والصقها في الخانة تحت، وبعدها اضغط «ربط الصندوق».';
   const l2 = document.getElementById('imap-link-2sv'), la = document.getElementById('imap-link-app');
   if (isYahoo) { l2.href = 'https://login.yahoo.com/account/security'; la.href = 'https://login.yahoo.com/account/security/app-passwords'; }
   else if (isApple) { l2.href = 'https://account.apple.com/account/manage'; la.href = 'https://account.apple.com/account/manage'; }
@@ -472,11 +489,16 @@ async function submitImap() {
   const err = document.getElementById('imap-err');
   const btn = document.getElementById('imap-submit');
   err.style.display = 'none';
-  if (pass.replace(/\s+/g, '').length < 8) { err.textContent = 'الصق كلمة مرور التطبيق (16 حرف).'; err.style.display = 'block'; return; }
+  if (pass.replace(/\s+/g, '').length < 8) { err.textContent = 'الصق كلمة مرور التطبيق (8 أحرف على الأقل).'; err.style.display = 'block'; return; }
+  const hostWrap = document.getElementById('imap-host-wrap');
+  const host = hostWrap && hostWrap.style.display !== 'none'
+    ? String(document.getElementById('imap-host').value || '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/\/.*$/, '')
+    : '';
+  const payload = host ? { password: pass, host } : { password: pass };
   btn.disabled = true; btn.textContent = 'جاري اختبار الاتصال…';
   try {
     const r = await apiFetch('/api/mailboxes/' + imapMailboxId + '/imap-connect', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pass })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
@@ -566,7 +588,9 @@ function pickProvider(p) {
   const row = document.getElementById('mb-provider');
   row.dataset.value = p;
   row.querySelectorAll('.prov-btn').forEach(b => b.classList.toggle('active', b.dataset.prov === p));
-  document.getElementById('mb-email').placeholder = p === 'outlook' ? 'shop@outlook.com' : 'shop@gmail.com';
+  document.getElementById('mb-email').placeholder = p === 'outlook' ? 'shop@outlook.com' : p === 'other' ? 'shop@yourdomain.com' : 'shop@gmail.com';
+  const hint = document.getElementById('mb-other-hint');
+  if (hint) hint.style.display = p === 'other' ? 'block' : 'none';
 }
 
 function openAddMailbox() {
@@ -684,7 +708,7 @@ function autoFillSlotEmail() {
 function openAddSlot(listId) {
   if (!mailboxCache.length) { toast('أضف صندوق إيميل أولاً'); return; }
   const sel = document.getElementById('slot-mailbox');
-  const mbType = m => (m.ms_connected || m.provider === 'outlook' || (!m.provider && /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(m.email || ''))) ? 'Outlook' : 'Gmail';
+  const mbType = m => (m.ms_connected || m.provider === 'outlook' || (!m.provider && /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(m.email || ''))) ? 'Outlook' : (m.provider === 'other' ? 'إيميل آخر' : 'Gmail');
   sel.innerHTML = mailboxCache.map(m => `<option value="${m.id}">${escapeHtml(m.email)} (${mbType(m)})</option>`).join('');
   const ls = document.getElementById('slot-list');
   ls.innerHTML = '<option value="">بدون قائمة</option>' + listsCache.map(l => `<option value="${l.id}">${escapeHtml(l.name)}</option>`).join('');
