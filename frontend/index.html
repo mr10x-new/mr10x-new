@@ -1288,6 +1288,29 @@ body {
   </div>
 </div>
 
+<div class="modal-overlay" id="temp-modal" onclick="if(event.target===this)closeModal('temp-modal')">
+  <div class="modal imap-modal">
+    <div class="modal-header">
+      <span class="modal-title">ربط تيمب ميل</span>
+      <button class="modal-close" onclick="closeModal('temp-modal')">✕</button>
+    </div>
+    <div class="modal-body imap-body">
+      <div class="imap-box">الصندوق: <b dir="ltr" id="temp-email"></b></div>
+      <div class="modal-field">
+        <label for="temp-service">من أي موقع أخذت هذا الإيميل؟</label>
+        <select id="temp-service" onchange="tempServiceChanged()"></select>
+      </div>
+      <div class="modal-field" id="temp-secret-wrap" style="display:none">
+        <label for="temp-secret" id="temp-secret-label">كلمة المرور</label>
+        <input type="password" id="temp-secret" dir="ltr" autocomplete="off" spellcheck="false" maxlength="128">
+      </div>
+      <div class="imap-warn" style="display:block">تنبيه: أي أحد يعرف عنوان التيمب ميل يقدر يفتح رسايله من موقع التيمب ميل نفسه، والموقع ممكن يحذف العنوان في أي وقت. للحسابات المهمة استخدم إيميل حقيقي.</div>
+      <div class="modal-err" id="temp-err"></div>
+      <button class="btn-primary" id="temp-submit" style="margin-top:12px;" onclick="submitTemp()">ربط الصندوق</button>
+      <div class="modal-hint">نقرأ الصندوق بس لما الزبون يفتح رابطه، ونطلع منه كود التحقق.</div>
+    </div>
+  </div>
+</div>
 <div class="modal-overlay" id="add-mailbox-modal" onclick="if(event.target===this)closeModal('add-mailbox-modal')">
   <div class="modal">
     <div class="modal-header">
@@ -1303,7 +1326,9 @@ body {
           <button type="button" class="prov-btn active" data-prov="gmail" onclick="pickProvider('gmail')">قوقل (Gmail)</button>
           <button type="button" class="prov-btn" data-prov="outlook" onclick="pickProvider('outlook')">مايكروسوفت (Outlook)</button>
           <button type="button" class="prov-btn" data-prov="other" onclick="pickProvider('other')">إيميل آخر</button>
+          <button type="button" class="prov-btn" data-prov="tempmail" onclick="pickProvider('tempmail')">تيمب ميل</button>
         </div>
+        <div class="modal-hint" id="mb-temp-hint" style="display:none;margin-top:8px">إيميل مؤقت من tempmail.plus أو mail.tm أو temp-mail.io أو temp-mail.org.</div>
         <div class="modal-hint" id="mb-other-hint" style="display:none;margin-top:8px">يشمل Yahoo وiCloud وZoho وإيميلات الدومين الخاص (مثل shop@متجرك.com)، أي بريد يدعم IMAP.</div>
       </div>
       <div class="modal-field">

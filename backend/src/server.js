@@ -8,6 +8,7 @@ import db from './db.js';
 import { pollAll } from './poller.js';
 import { guessHost, isSafeImapHost, testConnection as testImap, packPassword, friendlyImapError, pollImapMailboxes, IMAP_MARK } from './imap.js';
 import { encryptPassword, decryptPassword, loadKey } from './crypto-utils.js';
+import { TEMP_SERVICES, tempServiceAvailable, isValidTempEmail, baselineTempInbox, friendlyTempError, packTempSecret, markTempHot, pollTempMailbox, pollHotTempMailboxes } from './tempmail.js';
 import { outlookEnabled, getOutlookAuthUrl, exchangeOutlookCode, getOutlookAddress, storeOutlookTokens, pollOutlookMailboxes } from './outlook.js';
 import { extractCode } from './extract.js';
 import { storeCodeForMailbox, purgeExpiredCodes } from './codes.js';
@@ -1106,7 +1107,8 @@ app.get('/api/mailboxes', authMiddleware, (req, res) => {
            gmail_email,
            CASE WHEN gmail_refresh_token IS NOT NULL THEN 1 ELSE 0 END as gmail_connected,
            CASE WHEN password LIKE '${IMAP_MARK}%' THEN 1 ELSE 0 END as imap_connected,
-           CASE WHEN ms_refresh_token IS NOT NULL THEN 1 ELSE 0 END as ms_connected
+           CASE WHEN ms_refresh_token IS NOT NULL THEN 1 ELSE 0 END as ms_connected,
+           temp_service
     FROM mailboxes WHERE seller_id = ?
   `).all(req.seller.id);
   res.json(rows);
@@ -1116,7 +1118,7 @@ app.get('/api/mailboxes', authMiddleware, (req, res) => {
 app.post('/api/mailboxes', authMiddleware, (req, res) => {
   const email = str(req.body?.email, 254).trim(), label = str(req.body?.label, 100);
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'البريد الإلكتروني مطلوب' });
-  const provider = req.body?.provider === 'outlook' ? 'outlook' : req.body?.provider === 'gmail' ? 'gmail' : req.body?.provider === 'other' ? 'other' : null;
+  const provider = req.body?.provider === 'outlook' ? 'outlook' : req.body?.provider === 'gmail' ? 'gmail' : req.body?.provider === 'other' ? 'other' : req.body?.provider === 'tempmail' ? 'tempmail' : null;
   // نوع البريد لازم يطابق الإيميل: gmail.com عند قوقل (ما ينفع كـ Outlook) و outlook/hotmail/live/msn عند مايكروسوفت
   if (provider === 'outlook' && /@(gmail|googlemail)\.com$/i.test(email))
     return res.status(400).json({ error: 'هذا إيميل قوقل (Gmail). اختر «قوقل» بدل مايكروسوفت.' });
@@ -1127,6 +1129,10 @@ app.post('/api/mailboxes', authMiddleware, (req, res) => {
     return res.status(400).json({ error: 'هذا إيميل قوقل (Gmail). اختر «قوقل» بدل «إيميل آخر».' });
   if (provider === 'other' && /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(email))
     return res.status(400).json({ error: 'هذا إيميل مايكروسوفت (Outlook). اختر «مايكروسوفت» بدل «إيميل آخر».' });
+  if (provider === 'tempmail' && /@(gmail|googlemail|outlook|hotmail|live|msn)\.[a-z.]+$/i.test(email))
+    return res.status(400).json({ error: 'هذا مو تيمب ميل. اختر قوقل أو مايكروسوفت.' });
+  if (provider === 'tempmail' && !isValidTempEmail(email))
+    return res.status(400).json({ error: 'إيميل التيمب ميل غير صحيح.' });
   const mailboxCount = db.prepare('SELECT COUNT(*) as cnt FROM mailboxes WHERE seller_id = ?').get(req.seller.id);
   if (mailboxCount.cnt >= 500) return res.status(400).json({ error: 'تعذّر إضافة صندوق البريد، يرجى التواصل مع الدعم.' });
   // Plan 1 (30 SAR): one mailbox only (one app, e.g. Netflix) with up to 3 links inside it
@@ -1149,6 +1155,7 @@ app.post('/api/mailboxes/:id/imap-connect', authMiddleware, async (req, res) => 
   const mailbox = db.prepare('SELECT * FROM mailboxes WHERE id = ? AND seller_id = ?').get(req.params.id, req.seller.id);
   if (!mailbox) return res.status(404).json({ error: 'not_found' });
   if (mailbox.gmail_refresh_token) return res.status(400).json({ error: 'gmail_connected', message: 'الصندوق مربوط بـ Gmail. اقطع الاتصال أولاً.' });
+  if (mailbox.temp_service) return res.status(400).json({ error: 'already_connected', message: 'الصندوق مربوط كتيمب ميل. اقطع الاتصال أولاً.' });
   // Google shows app passwords in groups of four separated by spaces — strip them.
   const pass = String(req.body?.password || '').replace(/\s+/g, '');
   if (pass.length < 8 || pass.length > 128) return res.status(400).json({ error: 'bad_password', message: 'كلمة مرور التطبيق غير صحيحة.' });
@@ -1168,6 +1175,43 @@ app.post('/api/mailboxes/:id/imap-connect', authMiddleware, async (req, res) => 
 app.post('/api/mailboxes/:id/imap-disconnect', authMiddleware, (req, res) => {
   const r = db.prepare(`UPDATE mailboxes SET password = '', imap_host = '', status = 'active', last_error = NULL WHERE id = ? AND seller_id = ? AND password LIKE ?`)
     .run(req.params.id, req.seller.id, IMAP_MARK + '%');
+  res.json({ ok: true, changed: r.changes });
+});
+
+// ربط «تيمب ميل» — نقرأ الصندوق من الموقع اللي أعطى العنوان (tempmail.js)
+app.get('/api/tempmail/services', authMiddleware, (req, res) => {
+  res.json(Object.entries(TEMP_SERVICES).map(([id, s]) => ({ id, label: s.label, secret: s.secret, available: tempServiceAvailable(id) })));
+});
+
+app.post('/api/mailboxes/:id/tempmail-connect', authMiddleware, async (req, res) => {
+  if (!rateLimit(`temp-connect:${req.seller.id}`, 8, 15 * 60_000)) {
+    return res.status(429).json({ error: 'rate_limited', message: 'محاولات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
+  }
+  const mailbox = db.prepare('SELECT * FROM mailboxes WHERE id = ? AND seller_id = ?').get(req.params.id, req.seller.id);
+  if (!mailbox) return res.status(404).json({ error: 'not_found' });
+  if (mailbox.gmail_refresh_token || mailbox.ms_refresh_token || String(mailbox.password || '').startsWith(IMAP_MARK))
+    return res.status(400).json({ error: 'already_connected', message: 'الصندوق مربوط بطريقة ثانية. اقطع الاتصال أولاً.' });
+  const service = String(req.body?.service || '');
+  if (!TEMP_SERVICES[service]) return res.status(400).json({ error: 'bad_service', message: 'اختر موقع التيمب ميل.' });
+  if (!tempServiceAvailable(service)) return res.status(503).json({ error: 'unavailable', message: 'هذا الموقع غير متاح حالياً.' });
+  const secret = typeof req.body?.secret === 'string' ? req.body.secret.trim() : '';
+  if (secret.length > 128) return res.status(400).json({ error: 'bad_secret', message: 'كلمة المرور أو الرمز طويل.' });
+  if (TEMP_SERVICES[service].secret === 'required' && !secret) return res.status(400).json({ error: 'secret_required', message: 'اكتب كلمة مرور حساب التيمب ميل.' });
+  if (!isValidTempEmail(mailbox.email)) return res.status(400).json({ error: 'bad_email', message: 'إيميل الصندوق غير صحيح.' });
+  try {
+    await baselineTempInbox(db, mailbox.id, service, mailbox.email, secret);
+  } catch (err) {
+    return res.status(400).json({ error: 'temp_failed', message: friendlyTempError(err) });
+  }
+  const now = Math.floor(Date.now() / 1000);
+  db.prepare(`UPDATE mailboxes SET temp_service = ?, temp_secret = ?, status = 'active', last_error = NULL, last_sync = ? WHERE id = ?`)
+    .run(service, secret && TEMP_SERVICES[service].secret !== 'none' ? packTempSecret(secret) : null, now, mailbox.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/mailboxes/:id/tempmail-disconnect', authMiddleware, (req, res) => {
+  const r = db.prepare(`UPDATE mailboxes SET temp_service = NULL, temp_secret = NULL, status = 'active', last_error = NULL WHERE id = ? AND seller_id = ? AND temp_service IS NOT NULL`)
+    .run(req.params.id, req.seller.id);
   res.json({ ok: true, changed: r.changes });
 });
 
@@ -1388,6 +1432,8 @@ app.get('/api/slot/:token', (req, res) => {
   if (storeGraceExpired(db, slot.seller_id)) {
     return res.status(403).json({ status: 'store_expired', error: 'انتهى اشتراك المتجر. تواصل مع المتجر الذي أعطاك الرابط.' });
   }
+  // تيمب ميل: نبدأ نقرأ صندوق هذا الرابط ما دام الزبون فاتح الصفحة (بدون أي تغيير في الرد)
+  markTempHot(slot.mailbox_id);
   // N-08: account_password returned decrypted — slot token is the customer's auth credential
   const rawPass = slot.account_password
     ? (slot.account_password_encrypted ? decryptPassword(slot.account_password) : slot.account_password)
@@ -1401,7 +1447,7 @@ app.get('/api/slot/:token', (req, res) => {
 });
 
 // GET /api/code/:token — جلب آخر كود
-app.get('/api/code/:token', (req, res) => {
+app.get('/api/code/:token', async (req, res) => {
   // N-05: rate limit — 20 req/min per IP (prevent enumeration/scraping)
   const ip = req.ip;
   if (!rateLimit(`code:${ip}`, 20, 60_000)) {
@@ -1421,6 +1467,12 @@ app.get('/api/code/:token', (req, res) => {
     ? (slot.account_password_encrypted ? decryptPassword(slot.account_password) : slot.account_password)
     : '';
   const attempts = slot.code_attempts || 0;
+  if (attempts < 2) {
+    // تيمب ميل: قراءة فورية (بحد أقصى 6 ثواني) قبل ما نجيب آخر كود — لا تغيّر شكل الرد
+    markTempHot(slot.mailbox_id);
+    const tmb = db.prepare('SELECT * FROM mailboxes WHERE id = ? AND temp_service IS NOT NULL').get(slot.mailbox_id);
+    if (tmb) await Promise.race([pollTempMailbox(db, tmb), new Promise(r => setTimeout(r, 6_000).unref())]).catch(() => {});
+  }
   if (attempts >= 2) {
     return res.json({
       status: 'exhausted',
@@ -1490,6 +1542,9 @@ if (START_SERVER) {
   // تنبيه L-05: فتح جلسة TLS لكل صندوق كل 3 ثواني قد يسبب حظر مؤقت من المزوّد.
   setTimeout(() => pollImapMailboxes(db), 3_000);
   setInterval(() => pollImapMailboxes(db), 3_000);
+
+  // تيمب ميل — كل 3 ثواني، بس للصناديق اللي زبونها فاتح الرابط الحين
+  setInterval(() => { pollHotTempMailboxes(db).catch(() => {}); }, 3_000);
 
   // Outlook (Microsoft Graph) polling — كل 10 ثواني
   if (outlookEnabled()) {
