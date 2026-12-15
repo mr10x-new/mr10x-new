@@ -194,6 +194,10 @@ migrate(`ALTER TABLE mailboxes ADD COLUMN gmail_email         TEXT DEFAULT NULL`
 for (const c of ['ms_refresh_token TEXT', 'ms_access_token TEXT', 'ms_token_expiry INTEGER', 'ms_last_sync_ts INTEGER', 'ms_email TEXT', 'provider TEXT']) {
   migrate(`ALTER TABLE mailboxes ADD COLUMN ${c} DEFAULT NULL`);
 }
+// Temp-mail mailboxes (tempmail.js): which site issued the address + its encrypted secret, if any
+for (const c of ['temp_service TEXT', 'temp_secret TEXT']) {
+  migrate(`ALTER TABLE mailboxes ADD COLUMN ${c} DEFAULT NULL`);
+}
 
 // F-11: clean up stale verification and reset records (older than 24h past expiry)
 db.prepare('DELETE FROM email_verifications WHERE expires_at < unixepoch() - 86400').run();

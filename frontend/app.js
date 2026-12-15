@@ -364,6 +364,8 @@ async function loadMailboxes() {
     const isConnected = !!mb.gmail_connected;
     const isMs = !isConnected && !!mb.ms_connected;
     const isImap = !isConnected && !isMs && !!mb.imap_connected;
+    const isTemp = !isConnected && !isMs && !isImap && !!mb.temp_service;
+    const isTempBox = mb.provider === 'tempmail';
     const isMsEmail = mb.provider ? mb.provider === 'outlook' : /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(mb.email || '');
     const badge = isConnected
       ? `<span class="badge badge-green">✓ حسابك مربوط في جوجل</span>`
@@ -375,8 +377,16 @@ async function loadMailboxes() {
         ? (mb.status === 'error'
             ? `<span class="badge badge-red" title="${escapeHtml(mb.last_error || '')}">فشل الاتصال</span>`
             : `<span class="badge badge-green">${/@(gmail|googlemail)\.com$/i.test(mb.email || '') ? '✓ حسابك مربوط في جوجل' : '✓ حسابك مربوط'}</span>`)
+        : isTemp
+          ? (mb.status === 'error'
+              ? `<span class="badge badge-red" title="${escapeHtml(mb.last_error || '')}">فشل القراءة</span>`
+              : `<span class="badge badge-green">✓ تيمب ميل مربوط</span>`)
         : `<span class="badge badge-muted">غير متصل</span>`;
-    const connectBtn = isConnected
+    const connectBtn = isTemp
+      ? `${mb.status === 'error' ? `<button class="btn-sm accent" data-action="connect-temp" data-id="${mb.id}">إعادة الربط</button>` : ''}<button class="btn-sm danger" data-action="disconnect-temp" data-id="${mb.id}">قطع الاتصال</button>`
+      : isTempBox && !isConnected && !isMs && !isImap
+        ? `<button class="btn-sm accent" data-action="connect-temp" data-id="${mb.id}">ربط التيمب ميل</button>`
+      : isConnected
       ? `<button class="btn-sm danger" data-action="disconnect-gmail" data-id="${mb.id}">قطع الاتصال</button>`
       : isMs
         ? `${mb.status === 'error' ? `<button class="btn-sm accent" data-action="connect-outlook" data-id="${mb.id}">إعادة الربط</button>` : ''}<button class="btn-sm danger" data-action="disconnect-outlook" data-id="${mb.id}">قطع الاتصال</button>`
@@ -521,6 +531,58 @@ async function disconnectImap(mailboxId) {
   if (r.ok) { toast('تم قطع الاتصال ✓'); loadMailboxes(); } else { toast('تعذّر قطع الاتصال'); }
 }
 
+// ── تيمب ميل ──
+let tempMailboxId = null;
+let tempServices = null;
+async function openTempModal(mailboxId) {
+  tempMailboxId = mailboxId;
+  const mb = mailboxCache.find(m => m.id === mailboxId) || {};
+  document.getElementById('temp-email').textContent = mb.email || '';
+  const err = document.getElementById('temp-err'); err.style.display = 'none';
+  document.getElementById('temp-secret').value = '';
+  if (!tempServices) {
+    const r = await apiFetch('/api/tempmail/services');
+    tempServices = r.ok ? await r.json() : [];
+  }
+  const domain = String(mb.email || '').split('@')[1] || '';
+  const guess = /^mailto\.plus$/i.test(domain) ? 'tmplus' : '';
+  const sel = document.getElementById('temp-service');
+  sel.innerHTML = '<option value="">اختر الموقع</option>' + tempServices.map(s =>
+    `<option value="${escapeHtml(s.id)}"${s.available ? '' : ' disabled'}${s.id === guess ? ' selected' : ''}>${escapeHtml(s.label)}${s.available ? '' : ' (قريباً)'}</option>`).join('');
+  tempServiceChanged();
+  openModal('temp-modal');
+}
+function tempServiceChanged() {
+  const id = document.getElementById('temp-service').value;
+  const s = (tempServices || []).find(x => x.id === id);
+  const wrap = document.getElementById('temp-secret-wrap');
+  wrap.style.display = s && s.secret !== 'none' ? '' : 'none';
+  document.getElementById('temp-secret-label').textContent = s && s.secret === 'required'
+    ? 'كلمة مرور حساب mail.tm' : 'رمز PIN (بس إذا حاط حماية على الصندوق)';
+}
+async function submitTemp() {
+  const service = document.getElementById('temp-service').value;
+  const secret = document.getElementById('temp-secret').value;
+  const err = document.getElementById('temp-err');
+  const btn = document.getElementById('temp-submit');
+  err.style.display = 'none';
+  if (!service) { err.textContent = 'اختر الموقع اللي أخذت منه الإيميل.'; err.style.display = 'block'; return; }
+  btn.disabled = true; btn.textContent = 'جاري فحص الصندوق…';
+  try {
+    const r = await apiFetch('/api/mailboxes/' + tempMailboxId + '/tempmail-connect', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ service, secret })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { err.textContent = d.message || 'تعذّر الربط.'; err.style.display = 'block'; return; }
+    closeModal('temp-modal'); toast('تم ربط التيمب ميل ✓'); loadMailboxes();
+  } catch { err.textContent = 'تعذّر الاتصال. حاول مرة ثانية.'; err.style.display = 'block'; }
+  finally { btn.disabled = false; btn.textContent = 'ربط الصندوق'; }
+}
+async function disconnectTemp(mailboxId) {
+  const r = await apiFetch('/api/mailboxes/' + mailboxId + '/tempmail-disconnect', { method: 'POST' });
+  if (r.ok) { toast('تم قطع الاتصال ✓'); loadMailboxes(); } else { toast('تعذّر قطع الاتصال'); }
+}
+
 async function disconnectGmail(mailboxId) {
   const r = await apiFetch('/api/mailboxes/' + mailboxId + '/gmail-disconnect', { method: 'POST' });
   if (r.ok) { toast('تم قطع الاتصال'); loadMailboxes(); }
@@ -588,9 +650,11 @@ function pickProvider(p) {
   const row = document.getElementById('mb-provider');
   row.dataset.value = p;
   row.querySelectorAll('.prov-btn').forEach(b => b.classList.toggle('active', b.dataset.prov === p));
-  document.getElementById('mb-email').placeholder = p === 'outlook' ? 'shop@outlook.com' : p === 'other' ? 'shop@yourdomain.com' : 'shop@gmail.com';
+  document.getElementById('mb-email').placeholder = p === 'outlook' ? 'shop@outlook.com' : p === 'other' ? 'shop@yourdomain.com' : p === 'tempmail' ? 'shop@mailto.plus' : 'shop@gmail.com';
   const hint = document.getElementById('mb-other-hint');
   if (hint) hint.style.display = p === 'other' ? 'block' : 'none';
+  const thint = document.getElementById('mb-temp-hint');
+  if (thint) thint.style.display = p === 'tempmail' ? 'block' : 'none';
 }
 
 function openAddMailbox() {
@@ -638,6 +702,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (action === 'connect-outlook')    connectOutlook(id);
       if (action === 'disconnect-outlook') disconnectOutlook(id);
       if (action === 'disconnect-imap')  disconnectImap(id);
+      if (action === 'connect-temp')     openTempModal(id);
+      if (action === 'disconnect-temp')  disconnectTemp(id);
       if (action === 'delete-mailbox')   deleteMailbox(id);
     });
   }
@@ -708,7 +774,7 @@ function autoFillSlotEmail() {
 function openAddSlot(listId) {
   if (!mailboxCache.length) { toast('أضف صندوق إيميل أولاً'); return; }
   const sel = document.getElementById('slot-mailbox');
-  const mbType = m => (m.ms_connected || m.provider === 'outlook' || (!m.provider && /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(m.email || ''))) ? 'Outlook' : (m.provider === 'other' ? 'إيميل آخر' : 'Gmail');
+  const mbType = m => (m.ms_connected || m.provider === 'outlook' || (!m.provider && /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(m.email || ''))) ? 'Outlook' : (m.provider === 'other' ? 'إيميل آخر' : m.provider === 'tempmail' ? 'تيمب ميل' : 'Gmail');
   sel.innerHTML = mailboxCache.map(m => `<option value="${m.id}">${escapeHtml(m.email)} (${mbType(m)})</option>`).join('');
   const ls = document.getElementById('slot-list');
   ls.innerHTML = '<option value="">بدون قائمة</option>' + listsCache.map(l => `<option value="${l.id}">${escapeHtml(l.name)}</option>`).join('');
