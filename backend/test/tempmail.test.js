@@ -155,3 +155,17 @@ test('public /api/code keeps its response shape for a temp-mail mailbox even whe
   assert.equal(r.json.status, 'waiting');
   assert.deepEqual(Object.keys(r.json).sort(), ['account_email', 'account_password', 'label', 'status']);
 });
+
+test('temp-mail.org (billed per request) is read at most every 15 s per mailbox', async () => {
+  process.env.TEMPMAIL_ORG_API_KEY = 'k-test';
+  try {
+    const f = fakeFetch([['https://privatix-temp-mail-v1.p.rapidapi.com/', () => json([])]]);
+    const { id } = await tempBox('rate@b.com');
+    db.prepare("UPDATE mailboxes SET temp_service = 'tmorg' WHERE id = ?").run(id);
+    const row = db.prepare('SELECT * FROM mailboxes WHERE id = ?').get(id);
+    await pollTempMailbox(db, row, f);
+    await pollTempMailbox(db, row, f);
+    await pollTempMailbox(db, row, f);
+    assert.equal(f.calls.length, 1);
+  } finally { delete process.env.TEMPMAIL_ORG_API_KEY; }
+});

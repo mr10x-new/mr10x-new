@@ -164,6 +164,9 @@ export async function baselineTempInbox(db, mailboxId, service, email, secret, f
 // ── On-demand polling ─────────────────────────────────────────────────────────
 const HOT_WINDOW_SEC = 10 * 60;
 const MIN_GAP_MS = 2_500;
+// temp-mail.org is billed per request (free plan: 100/day), so it is read far less often.
+const PAID_GAP_MS = 15_000;
+const gapFor = svc => (svc === 'tmorg' ? PAID_GAP_MS : MIN_GAP_MS);
 const hot = new Map();      // mailboxId -> unix seconds until which it is polled
 const lastPoll = new Map(); // mailboxId -> ms of the last read
 const inflight = new Map(); // mailboxId -> running promise
@@ -176,7 +179,7 @@ export function markTempHot(mailboxId) {
 export function pollTempMailbox(db, mailbox, fetchImpl = fetch) {
   if (!mailbox?.temp_service || !TEMP_SERVICES[mailbox.temp_service]) return Promise.resolve(0);
   if (inflight.has(mailbox.id)) return inflight.get(mailbox.id);
-  if (Date.now() - (lastPoll.get(mailbox.id) || 0) < MIN_GAP_MS) return Promise.resolve(0);
+  if (Date.now() - (lastPoll.get(mailbox.id) || 0) < gapFor(mailbox.temp_service)) return Promise.resolve(0);
   lastPoll.set(mailbox.id, Date.now());
   const run = (async () => {
     const now = Math.floor(Date.now() / 1000);
