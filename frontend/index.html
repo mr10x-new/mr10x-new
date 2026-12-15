@@ -1235,8 +1235,18 @@ body {
       <div class="imap-box">الصندوق: <b dir="ltr" id="imap-email"></b></div>
       <div class="imap-warn" id="imap-ms-warn">حسابات Outlook و Hotmail غالباً ما تقبل هذه الطريقة. استخدمها مع Gmail أو بريد آخر.</div>
 
+      <!-- بريد آخر (دومين خاص أو مزوّد غير قوقل/ياهو/آبل) -->
+      <div class="imap-step" id="imap-other-help" style="display:none">
+        <div class="imap-step-head"><span class="imap-num">1</span><span>جهّز بيانات الدخول من مزوّد بريدك</span></div>
+        <ol class="imap-sub">
+          <li>تأكد إن IMAP مفعّل على هذا البريد (من لوحة مزوّد البريد أو الاستضافة).</li>
+          <li>إذا مزوّدك يطلب «كلمة مرور تطبيق» أنشئها من إعدادات حسابك، وإلا استخدم كلمة مرور الإيميل نفسها.</li>
+          <li>إذا ربطت وطلع خطأ في الخادم، اكتب عنوان خادم IMAP (تلقاه عند مزوّد بريدك) في الخانة تحت.</li>
+        </ol>
+      </div>
+
       <!-- الخطوة 1 -->
-      <div class="imap-step">
+      <div class="imap-step" id="imap-step-1">
         <div class="imap-step-head"><span class="imap-num">1</span><span>فعّل التحقق بخطوتين</span></div>
         <img class="imap-shot" src="/img/imap-1.png" alt="صفحة التحقق بخطوتين في جوجل" loading="lazy">
         <ol class="imap-sub">
@@ -1248,7 +1258,7 @@ body {
       </div>
 
       <!-- الخطوة 2 -->
-      <div class="imap-step">
+      <div class="imap-step" id="imap-step-2">
         <div class="imap-step-head"><span class="imap-num">2</span><span>أنشئ كلمة مرور للتطبيق</span></div>
         <img class="imap-shot" src="/img/imap-2.png" alt="صفحة كلمات مرور التطبيقات" loading="lazy">
         <div class="imap-cap">اكتب أي اسم في الخانة (مثلاً Mr10x)، بعدين اضغط زر Create اللي عليه الدائرة الحمراء.</div>
@@ -1258,9 +1268,13 @@ body {
       <!-- الخطوة 3 -->
       <div class="imap-step">
         <div class="imap-step-head"><span class="imap-num">3</span><span>انسخ الكلمة والصقها هنا</span></div>
-        <img class="imap-shot" src="/img/imap-3.png" alt="نافذة كلمة المرور اللي أنشأها جوجل" loading="lazy">
-        <div class="imap-cap">بتطلع لك كلمة من 16 حرف داخل المربع الأحمر. انسخها كلها والصقها في الخانة تحت، وبعدها اضغط «ربط الصندوق».</div>
+        <img class="imap-shot" id="imap-shot-3" src="/img/imap-3.png" alt="نافذة كلمة المرور اللي أنشأها جوجل" loading="lazy">
+        <div class="imap-cap" id="imap-cap-3">بتطلع لك كلمة من 16 حرف داخل المربع الأحمر. انسخها كلها والصقها في الخانة تحت، وبعدها اضغط «ربط الصندوق».</div>
         <div class="modal-err" id="imap-err"></div>
+        <div class="modal-field" id="imap-host-wrap" style="margin:10px 0 0;display:none">
+          <label for="imap-host" style="font-size:13px">خادم IMAP (اختياري، اتركه فاضي وسنحدده تلقائياً)</label>
+          <input type="text" id="imap-host" placeholder="imap.example.com" dir="ltr" autocomplete="off" spellcheck="false" maxlength="253">
+        </div>
         <div class="modal-field" style="margin:10px 0 0">
           <input type="password" id="imap-pass" placeholder="xxxx xxxx xxxx xxxx" dir="ltr" autocomplete="off" spellcheck="false" aria-label="كلمة مرور التطبيق">
         </div>
@@ -1288,7 +1302,9 @@ body {
         <div class="prov-row" id="mb-provider" data-value="gmail">
           <button type="button" class="prov-btn active" data-prov="gmail" onclick="pickProvider('gmail')">قوقل (Gmail)</button>
           <button type="button" class="prov-btn" data-prov="outlook" onclick="pickProvider('outlook')">مايكروسوفت (Outlook)</button>
+          <button type="button" class="prov-btn" data-prov="other" onclick="pickProvider('other')">إيميل آخر</button>
         </div>
+        <div class="modal-hint" id="mb-other-hint" style="display:none;margin-top:8px">يشمل Yahoo وiCloud وZoho وإيميلات الدومين الخاص (مثل shop@متجرك.com)، أي بريد يدعم IMAP.</div>
       </div>
       <div class="modal-field">
         <label>البريد الإلكتروني</label>
