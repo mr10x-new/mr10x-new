@@ -1315,6 +1315,30 @@ body {
     </div>
   </div>
 </div>
+<div class="modal-overlay" id="totp-modal" onclick="if(event.target===this)closeModal('totp-modal')">
+  <div class="modal imap-modal">
+    <div class="modal-header">
+      <span class="modal-title">ربط تطبيق مصادقة</span>
+      <button class="modal-close" onclick="closeModal('totp-modal')">✕</button>
+    </div>
+    <div class="modal-body imap-body">
+      <div class="imap-box">الحساب: <b dir="ltr" id="totp-email"></b></div>
+      <ol class="imap-step" style="padding:14px 30px 14px 14px;font-size:13px;line-height:1.7;color:var(--muted)">
+        <li>ادخل إعدادات الحساب، وفعّل «التحقق بخطوتين» باستخدام «تطبيق مصادقة».</li>
+        <li>لما يطلع لك الـQR اضغط «ما أقدر أمسحه» أو «أدخل المفتاح يدوياً»، وانسخ المفتاح.</li>
+        <li>الصقه هنا. لو عندك رابط يبدأ بـ <span dir="ltr">otpauth://</span> يصلح بعد.</li>
+      </ol>
+      <div class="modal-field">
+        <label for="totp-secret">مفتاح الإعداد (Setup Key)</label>
+        <input type="password" id="totp-secret" dir="ltr" autocomplete="off" spellcheck="false" maxlength="512" placeholder="JBSW Y3DP EHPK 3PXP …">
+      </div>
+      <div class="imap-warn" style="display:block">المفتاح هذا يطلع كل أكواد الحساب، فنحفظه مشفّر وما نعرضه لأحد أبداً. الزبون يشوف الكود الحالي بس، ومرتين لكل رابط. وتقدر تصفّر المحاولات من الرابط نفسه.</div>
+      <div class="modal-err" id="totp-err"></div>
+      <button class="btn-primary" id="totp-submit" style="margin-top:12px;" onclick="submitTotp()">ربط التطبيق</button>
+      <div class="modal-hint">بعد الربط حط نفس المفتاح في تطبيقك بعد (أو امسح الـQR فيه)، وأكّد التفعيل في الموقع بالكود.</div>
+    </div>
+  </div>
+</div>
 <div class="modal-overlay" id="add-mailbox-modal" onclick="if(event.target===this)closeModal('add-mailbox-modal')">
   <div class="modal">
     <div class="modal-header">
@@ -1331,7 +1355,9 @@ body {
           <button type="button" class="prov-btn" data-prov="outlook" onclick="pickProvider('outlook')">مايكروسوفت (Outlook)</button>
           <button type="button" class="prov-btn" data-prov="other" onclick="pickProvider('other')">إيميل آخر</button>
           <button type="button" class="prov-btn" data-prov="tempmail" onclick="pickProvider('tempmail')">تيمب ميل</button>
+          <button type="button" class="prov-btn" data-prov="totp" onclick="pickProvider('totp')">تطبيق مصادقة</button>
         </div>
+        <div class="modal-hint" id="mb-totp-hint" style="display:none;margin-top:8px">للحسابات اللي كودها يطلع من Google Authenticator أو Microsoft Authenticator أو Authy. اكتب إيميل الحساب، وبعد الإضافة تحط «مفتاح الإعداد».</div>
         <div class="modal-hint" id="mb-temp-hint" style="display:none;margin-top:8px">إيميل مؤقت من tempmail.plus أو mail.tm أو temp-mail.io أو temp-mail.org.</div>
         <div class="modal-hint" id="mb-other-hint" style="display:none;margin-top:8px">يشمل Yahoo وiCloud وZoho وإيميلات الدومين الخاص (مثل shop@متجرك.com)، أي بريد يدعم IMAP.</div>
       </div>

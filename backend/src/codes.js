@@ -13,7 +13,7 @@ export const CODE_TTL_SEC = 10 * 60;
  * Store `code` for every slot attached to `mailboxId`.
  * @returns {number} how many slot rows received a new code
  */
-export function storeCodeForMailbox(db, mailboxId, { code, from = '', subject = '', receivedAt, now }) {
+export function storeCodeForMailbox(db, mailboxId, { code, from = '', subject = '', receivedAt, now, ttlSec = CODE_TTL_SEC, resetAttempts = true }) {
   now = now ?? Math.floor(Date.now() / 1000);
   receivedAt = Math.min(now, receivedAt || now);
   const slots = db.prepare('SELECT id FROM slots WHERE mailbox_id = ?').all(mailboxId);
@@ -26,8 +26,8 @@ export function storeCodeForMailbox(db, mailboxId, { code, from = '', subject = 
   for (const slot of slots) {
     if (dup.get(slot.id, code, now - DEDUPE_WINDOW_SEC)) continue;
     const prev = latest.get(slot.id);
-    insert.run(randomUUID(), slot.id, code, String(from).toLowerCase().slice(0, 200), String(subject).slice(0, 200), receivedAt, now + CODE_TTL_SEC);
-    if (!prev || prev.code !== code) reset.run(slot.id);
+    insert.run(randomUUID(), slot.id, code, String(from).toLowerCase().slice(0, 200), String(subject).slice(0, 200), receivedAt, now + ttlSec);
+    if (resetAttempts && (!prev || prev.code !== code)) reset.run(slot.id);
     stored++;
   }
   return stored;
