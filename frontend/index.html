@@ -1283,6 +1283,7 @@ body {
           <input type="password" id="imap-pass" placeholder="xxxx xxxx xxxx xxxx" dir="ltr" autocomplete="off" spellcheck="false" aria-label="كلمة مرور التطبيق">
         </div>
         <button class="btn-primary" id="imap-submit" style="margin-top:12px;" onclick="submitImap()">ربط الصندوق</button>
+        <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
       </div>
 
       <div class="modal-hint">
@@ -1311,6 +1312,7 @@ body {
       <div class="imap-warn" style="display:block">تنبيه: أي أحد يعرف عنوان التيمب ميل يقدر يفتح رسايله من موقع التيمب ميل نفسه، والموقع ممكن يحذف العنوان في أي وقت. للحسابات المهمة استخدم إيميل حقيقي.</div>
       <div class="modal-err" id="temp-err"></div>
       <button class="btn-primary" id="temp-submit" style="margin-top:12px;" onclick="submitTemp()">ربط الصندوق</button>
+      <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
       <div class="modal-hint">نقرأ الصندوق بس لما الزبون يفتح رابطه، ونطلع منه كود التحقق.</div>
     </div>
   </div>
@@ -1326,6 +1328,7 @@ body {
       <button class="btn-primary" id="own-copy" style="margin-bottom:12px">نسخ الإيميل</button>
       <div class="modal-hint" id="own-intro">سوّ فيه حسابك في ChatGPT أو Claude أو أي اشتراك. الإيميل مربوط تلقائياً: الأكواد تروح للزبون في رابطه دايماً، وكل الرسايل والأكواد تطلع لك هنا.</div>
       <div id="own-messages" style="margin-top:12px"></div>
+      <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
     </div>
   </div>
 </div>
@@ -1349,6 +1352,7 @@ body {
       <div class="imap-warn" style="display:block">المفتاح هذا يطلع كل أكواد الحساب، فنحفظه مشفّر وما نعرضه لأحد أبداً. الزبون يشوف الكود الحالي بس، ومرتين لكل رابط. وتقدر تصفّر المحاولات من الرابط نفسه.</div>
       <div class="modal-err" id="totp-err"></div>
       <button class="btn-primary" id="totp-submit" style="margin-top:12px;" onclick="submitTotp()">ربط التطبيق</button>
+      <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
       <div class="modal-hint">بعد الربط حط نفس المفتاح في تطبيقك بعد (أو امسح الـQR فيه)، وأكّد التفعيل في الموقع بالكود.</div>
     </div>
   </div>
@@ -1390,7 +1394,24 @@ body {
           ٤. ارجع هنا واضغط «ربط تطبيق المصادقة» في الصندوق، والصق المفتاح.<br>
           ٥. خلاص! الزبون يفتح رابطه ويطلع له الكود الحالي على طول. والمفتاح ينحفظ مشفّر وما يشوفه أحد.
         </div>
-        <div class="modal-hint" id="mb-temp-hint" style="display:none;margin-top:8px">إيميل مؤقت من tempmail.plus أو mail.tm أو temp-mail.io أو temp-mail.org.</div>
+        <div class="imap-step" id="mb-temp-hint" style="display:none;margin-top:10px;font-size:13px;line-height:1.8;color:var(--muted)">
+          <b style="color:var(--text)">المواقع اللي تنربط وكيف تربط كل واحد:</b><br><br>
+          <b style="color:var(--text)" dir="ltr">① tempmail.plus</b><br>
+          • ادخل الموقع وانسخ الإيميل اللي يطلع لك (أو غيّر الاسم وثبّته).<br>
+          • لو حطيت حماية «PIN» على الصندوق، احفظ الرمز.<br>
+          • هنا: أضف الإيميل ← «ربط التيمب ميل» ← اختر tempmail.plus ← اكتب الـPIN لو عندك.<br><br>
+          <b style="color:var(--text)" dir="ltr">② mail.tm</b><br>
+          • ادخل الموقع، وانسخ الإيميل <b style="color:var(--text)">وكلمة السر</b> من زر الحساب (Account).<br>
+          • هنا: أضف الإيميل ← «ربط التيمب ميل» ← اختر mail.tm ← اكتب كلمة السر.<br><br>
+          <b style="color:var(--text)" dir="ltr">③ temp-mail.io</b><br>
+          • ادخل الموقع وانسخ الإيميل.<br>
+          • هنا: أضف الإيميل ← «ربط التيمب ميل» ← اختر temp-mail.io. ما يحتاج كلمة سر.<br><br>
+          <b style="color:var(--text)" dir="ltr">④ temp-mail.org</b><br>
+          • ادخل الموقع وانسخ الإيميل.<br>
+          • هنا: أضف الإيميل ← «ربط التيمب ميل» ← اختر temp-mail.org (لو مكتوب «قريباً» استخدم موقع ثاني).<br><br>
+          <b style="color:#fca5a5">✗ mohmal.com ما ينربط</b> لأن إيميله يشتغل بس في متصفحك.<br>
+          ⚠ مواقع التيمب ميل ممكن تحذف الإيميل بعد فترة. للحسابات المهمة استخدم «سوّ إيميل جديد ✨».
+        </div>
         <div class="imap-step" id="mb-other-hint" style="display:none;margin-top:10px;font-size:13px;line-height:1.8;color:var(--muted)">
           <b style="color:var(--text)">وش يعني IMAP؟</b><br>
           هي طريقة تسمح لموقعنا يقرا رسايل إيميلك (زي تطبيق البريد في جوالك)، عشان يطلع الكود منها. تربطه مرة وحدة بـ«كلمة مرور التطبيق» (App Password)، مو كلمة سر إيميلك الأصلية.<br>
@@ -1418,6 +1439,7 @@ body {
         اختر نوع البريد واكتب الإيميل. بعد الإضافة اضغط زر الربط على بطاقة الصندوق، وبعدها يطلع «✓ حسابك مربوط».
       </div>
       <button class="btn-primary" id="mb-add-btn" style="margin-top:16px;" onclick="addMailbox()">إضافة الصندوق</button>
+      <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
     </div>
   </div>
 </div>
