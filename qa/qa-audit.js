@@ -365,6 +365,9 @@ async function errorHandling() {
   add('38b', 'J — Error Handling', 'GET /api/slot/:bad → 404', r39.status === 404 ? 'PASS' : 'WARN', `status ${r39.status}`);
   const r40 = await req('GET', `/api/code/invalid-${rand()}`);
   add('38c', 'J — Error Handling', 'GET /api/code/:bad → 404', r40.status === 404 ? 'PASS' : 'WARN', `status ${r40.status}`);
+  // Tap webhook with a non-CAPTURED payload → always 200, no side effects
+  const tap = await req('POST', '/api/pay/tap-webhook', { body: { object: 'event', data: { status: 'INITIATED' } } });
+  add('38d', 'J — Error Handling', 'tap-webhook non-captured → 200, no effect', is2xx(tap.status) ? 'PASS' : 'WARN', `status ${tap.status}`);
 }
 
 // ── PHASE 7 — security headers ──────────────────────────────────────────────

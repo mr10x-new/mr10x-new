@@ -91,7 +91,7 @@ test('L-11: code.html calls the same origin', () => {
 test('L-12: one .env.example with names only; required vars documented', () => {
   assert.ok(!existsSync(join(root, 'backend/.env.example')));
   const env = readFileSync(join(root, '.env.example'), 'utf8');
-  for (const k of ['ADMIN_PASS', 'SECRET', 'IMAP_ENCRYPT_KEY', 'GOOGLE_CLIENT_ID', 'MS_CLIENT_ID', 'QA_STATUS_KEY', 'BASE_URL']) {
+  for (const k of ['ADMIN_PASS', 'SECRET', 'IMAP_ENCRYPT_KEY', 'TAP_SECRET_KEY', 'GOOGLE_CLIENT_ID', 'MS_CLIENT_ID', 'QA_STATUS_KEY', 'BASE_URL']) {
     assert.match(env, new RegExp(`^${k}=`, 'm'), k);
   }
   for (const line of env.split('\n')) {
