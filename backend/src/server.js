@@ -13,6 +13,7 @@ import { outlookEnabled, getOutlookAuthUrl, exchangeOutlookCode, getOutlookAddre
 import { extractCode } from './extract.js';
 import { storeCodeForMailbox, purgeExpiredCodes } from './codes.js';
 import { parseTotpInput, packTotp, storeCurrentTotp } from './totp.js';
+import { ownMailDomain, ownMailReady, isOwnMailAddress, newOwnMailAddress, inboundAuthorized, deliverOwnMail, purgeOwnMail } from './ownmail.js';
 import {
   gmailEnabled, makeOAuthState, parseOAuthState,
   getAuthUrl, exchangeCode, getGmailAddress,
@@ -58,6 +59,8 @@ app.set('trust proxy', 1);
 if (CORS_ORIGIN) {
   app.use(cors({ origin: CORS_ORIGIN }));
 }
+// «إيميل Mr10x»: the Cloudflare worker sends the raw message (it truncates to 120 KB)
+app.use('/api/ownmail/inbound', express.text({ type: '*/*', limit: '128kb' }));
 // F-02: cap request body at 64 KB to prevent DoS via large payloads
 app.use(express.json({ limit: '64kb' }));
 // للـ webhook: قبول plain-text و form-encoded أيضاً
@@ -1119,9 +1122,14 @@ app.get('/api/mailboxes', authMiddleware, (req, res) => {
 
 // إضافة صندوق جديد — webhook فقط، لا كلمة مرور
 app.post('/api/mailboxes', authMiddleware, (req, res) => {
-  const email = str(req.body?.email, 254).trim(), label = str(req.body?.label, 100);
+  const label = str(req.body?.label, 100);
+  const wantsOwn = req.body?.provider === 'ownmail';
+  if (wantsOwn && !ownMailReady()) return res.status(503).json({ error: 'خدمة «إيميل Mr10x» غير مفعّلة حالياً.' });
+  // «إيميل Mr10x»: نحن نختار العنوان — ما يُقبل عنوان من المتجر
+  const email = wantsOwn ? newOwnMailAddress(db) : str(req.body?.email, 254).trim();
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'البريد الإلكتروني مطلوب' });
-  const provider = req.body?.provider === 'outlook' ? 'outlook' : req.body?.provider === 'gmail' ? 'gmail' : req.body?.provider === 'other' ? 'other' : req.body?.provider === 'tempmail' ? 'tempmail' : req.body?.provider === 'totp' ? 'totp' : null;
+  if (!wantsOwn && isOwnMailAddress(email)) return res.status(400).json({ error: 'هذا عنوان «إيميل Mr10x». اختر «إيميل Mr10x» وبنسوي لك عنوان جديد.' });
+  const provider = req.body?.provider === 'outlook' ? 'outlook' : req.body?.provider === 'gmail' ? 'gmail' : req.body?.provider === 'other' ? 'other' : req.body?.provider === 'tempmail' ? 'tempmail' : req.body?.provider === 'totp' ? 'totp' : wantsOwn ? 'ownmail' : null;
   // نوع البريد لازم يطابق الإيميل: gmail.com عند قوقل (ما ينفع كـ Outlook) و outlook/hotmail/live/msn عند مايكروسوفت
   if (provider === 'outlook' && /@(gmail|googlemail)\.com$/i.test(email))
     return res.status(400).json({ error: 'هذا إيميل قوقل (Gmail). اختر «قوقل» بدل مايكروسوفت.' });
@@ -1243,8 +1251,30 @@ app.post('/api/mailboxes/:id/totp-disconnect', authMiddleware, (req, res) => {
   res.json({ ok: true, changed: r.changes });
 });
 
+// «إيميل Mr10x»
+app.get('/api/ownmail/config', authMiddleware, (req, res) => {
+  res.json({ available: ownMailReady(), domain: ownMailReady() ? ownMailDomain() : '' });
+});
+
+// آخر رسايل عنوان «إيميل Mr10x» — للمتجر صاحب الصندوق فقط (مثلاً رابط تأكيد الحساب)
+app.get('/api/mailboxes/:id/messages', authMiddleware, (req, res) => {
+  const mb = db.prepare("SELECT id FROM mailboxes WHERE id = ? AND seller_id = ? AND provider = 'ownmail'").get(req.params.id, req.seller.id);
+  if (!mb) return res.status(404).json({ error: 'not_found' });
+  res.json(db.prepare('SELECT from_addr, subject, body, received_at FROM ownmail_messages WHERE mailbox_id = ? ORDER BY received_at DESC, id DESC LIMIT 10').all(mb.id));
+});
+
+// يستقبل الإيميل من Cloudflare Email Worker (سر مشترك + المستلم في X-Mail-To)
+app.post('/api/ownmail/inbound', (req, res) => {
+  if (!rateLimit('ownmail-inbound', 600, 60_000)) return res.status(429).json({ error: 'Too many requests' });
+  if (!ownMailReady() || !inboundAuthorized(req.headers.authorization)) return res.status(401).json({ error: 'unauthorized' });
+  if (typeof req.body !== 'string' || !req.body) return res.status(400).json({ error: 'empty' });
+  const r = deliverOwnMail(db, str(req.headers['x-mail-to'], 254), req.body);
+  res.json({ ok: true, delivered: r.delivered });
+});
+
 app.delete('/api/mailboxes/:id', authMiddleware, (req, res) => {
-  db.prepare('DELETE FROM mailboxes WHERE id = ? AND seller_id = ?').run(req.params.id, req.seller.id);
+  const del = db.prepare('DELETE FROM mailboxes WHERE id = ? AND seller_id = ?').run(req.params.id, req.seller.id);
+  if (del.changes) db.prepare('DELETE FROM ownmail_messages WHERE mailbox_id = ?').run(req.params.id);
   res.json({ ok: true });
 });
 
@@ -1539,7 +1569,7 @@ app.get('/api/code/:token', async (req, res) => {
 // L-07: codes are only useful for 10 minutes; purge the table (keeping a week for
 // the admin stats) once at boot and then every 6 hours.
 try { purgeExpiredCodes(db); } catch (e) { console.error('[codes] purge failed:', e.message); }
-setInterval(() => { try { purgeExpiredCodes(db); } catch {} }, 6 * 60 * 60_000).unref();
+setInterval(() => { try { purgeExpiredCodes(db); purgeOwnMail(db); } catch {} }, 6 * 60 * 60_000).unref();
 
 // ─── Purchase journey emails (sign-up → linked → links → paid) ───────────────
 initLifecycle(db);

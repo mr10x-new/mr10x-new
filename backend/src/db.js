@@ -200,6 +200,16 @@ for (const c of ['temp_service TEXT', 'temp_secret TEXT']) {
 }
 // Authenticator-app mailboxes (totp.js): the encrypted setup key
 migrate(`ALTER TABLE mailboxes ADD COLUMN totp_secret TEXT DEFAULT NULL`);
+// «إيميل Mr10x» (ownmail.js): the last few messages of each address, for the seller only
+db.exec(`CREATE TABLE IF NOT EXISTS ownmail_messages (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  mailbox_id  TEXT NOT NULL,
+  from_addr   TEXT,
+  subject     TEXT,
+  body        TEXT,
+  received_at INTEGER NOT NULL
+)`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_ownmail_mb ON ownmail_messages(mailbox_id, received_at)`);
 
 // F-11: clean up stale verification and reset records (older than 24h past expiry)
 db.prepare('DELETE FROM email_verifications WHERE expires_at < unixepoch() - 86400').run();
