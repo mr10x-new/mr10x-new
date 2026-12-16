@@ -729,7 +729,8 @@ const WA_LINK = 'https://wa.me/966580198626';
 function assistRender() {
   const log = document.getElementById('assist-log');
   const linkify = t => escapeHtml(t).replace(/https?:\/\/[^\s<>"']+/g, u => `<a href="${u}" target="_blank" rel="noopener noreferrer nofollow" style="color:var(--accent);word-break:break-all">${u}</a>`);
-  log.innerHTML = assistHistory.map(m => `<div class="assist-msg ${m.role === 'user' ? 'me' : 'bot'}">${linkify(m.content)}</div>`).join('');
+  const fmt = t => linkify(t).replace(/\*\*([^*\n]{1,200})\*\*/g, '<b>$1</b>');
+  log.innerHTML = assistHistory.map(m => `<div class="assist-msg ${m.role === 'user' ? 'me' : 'bot'}">${fmt(m.content)}</div>`).join('');
   log.scrollTop = log.scrollHeight;
 }
 async function openAssistant() {
