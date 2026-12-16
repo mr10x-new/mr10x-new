@@ -366,8 +366,12 @@ async function loadMailboxes() {
     const isImap = !isConnected && !isMs && !!mb.imap_connected;
     const isTemp = !isConnected && !isMs && !isImap && !!mb.temp_service;
     const isTempBox = mb.provider === 'tempmail';
+    const isTotp = !!mb.totp_connected;
+    const isTotpBox = mb.provider === 'totp';
     const isMsEmail = mb.provider ? mb.provider === 'outlook' : /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(mb.email || '');
-    const badge = isConnected
+    const badge = isTotp
+      ? `<span class="badge badge-green">✓ تطبيق المصادقة مربوط</span>`
+      : isConnected
       ? `<span class="badge badge-green">✓ حسابك مربوط في جوجل</span>`
       : isMs
         ? (mb.status === 'error'
@@ -382,7 +386,11 @@ async function loadMailboxes() {
               ? `<span class="badge badge-red" title="${escapeHtml(mb.last_error || '')}">فشل القراءة</span>`
               : `<span class="badge badge-green">✓ تيمب ميل مربوط</span>`)
         : `<span class="badge badge-muted">غير متصل</span>`;
-    const connectBtn = isTemp
+    const connectBtn = isTotp
+      ? `<button class="btn-sm danger" data-action="disconnect-totp" data-id="${mb.id}">قطع الاتصال</button>`
+      : isTotpBox && !isConnected && !isMs && !isImap && !isTemp
+        ? `<button class="btn-sm accent" data-action="connect-totp" data-id="${mb.id}">ربط تطبيق المصادقة</button>`
+      : isTemp
       ? `${mb.status === 'error' ? `<button class="btn-sm accent" data-action="connect-temp" data-id="${mb.id}">إعادة الربط</button>` : ''}<button class="btn-sm danger" data-action="disconnect-temp" data-id="${mb.id}">قطع الاتصال</button>`
       : isTempBox && !isConnected && !isMs && !isImap
         ? `<button class="btn-sm accent" data-action="connect-temp" data-id="${mb.id}">ربط التيمب ميل</button>`
@@ -578,6 +586,37 @@ async function submitTemp() {
   } catch { err.textContent = 'تعذّر الاتصال. حاول مرة ثانية.'; err.style.display = 'block'; }
   finally { btn.disabled = false; btn.textContent = 'ربط الصندوق'; }
 }
+let totpMailboxId = null;
+function openTotpModal(mailboxId) {
+  totpMailboxId = mailboxId;
+  const mb = mailboxCache.find(m => m.id === mailboxId) || {};
+  document.getElementById('totp-email').textContent = mb.email || '';
+  document.getElementById('totp-err').style.display = 'none';
+  document.getElementById('totp-secret').value = '';
+  openModal('totp-modal');
+}
+async function submitTotp() {
+  const secret = document.getElementById('totp-secret').value.trim();
+  const err = document.getElementById('totp-err');
+  const btn = document.getElementById('totp-submit');
+  err.style.display = 'none';
+  if (!secret) { err.textContent = 'الصق مفتاح الإعداد.'; err.style.display = 'block'; return; }
+  btn.disabled = true; btn.textContent = 'جاري الربط…';
+  try {
+    const r = await apiFetch('/api/mailboxes/' + totpMailboxId + '/totp-connect', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ secret })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { err.textContent = d.message || 'تعذّر الربط.'; err.style.display = 'block'; return; }
+    document.getElementById('totp-secret').value = '';
+    closeModal('totp-modal'); toast('تم ربط تطبيق المصادقة ✓'); loadMailboxes();
+  } catch { err.textContent = 'تعذّر الاتصال. حاول مرة ثانية.'; err.style.display = 'block'; }
+  finally { btn.disabled = false; btn.textContent = 'ربط التطبيق'; }
+}
+async function disconnectTotp(mailboxId) {
+  const r = await apiFetch('/api/mailboxes/' + mailboxId + '/totp-disconnect', { method: 'POST' });
+  if (r.ok) { toast('تم قطع الاتصال ✓'); loadMailboxes(); } else { toast('تعذّر قطع الاتصال'); }
+}
 async function disconnectTemp(mailboxId) {
   const r = await apiFetch('/api/mailboxes/' + mailboxId + '/tempmail-disconnect', { method: 'POST' });
   if (r.ok) { toast('تم قطع الاتصال ✓'); loadMailboxes(); } else { toast('تعذّر قطع الاتصال'); }
@@ -650,11 +689,13 @@ function pickProvider(p) {
   const row = document.getElementById('mb-provider');
   row.dataset.value = p;
   row.querySelectorAll('.prov-btn').forEach(b => b.classList.toggle('active', b.dataset.prov === p));
-  document.getElementById('mb-email').placeholder = p === 'outlook' ? 'shop@outlook.com' : p === 'other' ? 'shop@yourdomain.com' : p === 'tempmail' ? 'shop@mailto.plus' : 'shop@gmail.com';
+  document.getElementById('mb-email').placeholder = p === 'outlook' ? 'shop@outlook.com' : p === 'other' ? 'shop@yourdomain.com' : p === 'tempmail' ? 'shop@mailto.plus' : p === 'totp' ? 'account@example.com' : 'shop@gmail.com';
   const hint = document.getElementById('mb-other-hint');
   if (hint) hint.style.display = p === 'other' ? 'block' : 'none';
   const thint = document.getElementById('mb-temp-hint');
   if (thint) thint.style.display = p === 'tempmail' ? 'block' : 'none';
+  const ahint = document.getElementById('mb-totp-hint');
+  if (ahint) ahint.style.display = p === 'totp' ? 'block' : 'none';
 }
 
 function openAddMailbox() {
@@ -704,6 +745,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (action === 'disconnect-imap')  disconnectImap(id);
       if (action === 'connect-temp')     openTempModal(id);
       if (action === 'disconnect-temp')  disconnectTemp(id);
+      if (action === 'connect-totp')     openTotpModal(id);
+      if (action === 'disconnect-totp')  disconnectTotp(id);
       if (action === 'delete-mailbox')   deleteMailbox(id);
     });
   }
@@ -774,7 +817,7 @@ function autoFillSlotEmail() {
 function openAddSlot(listId) {
   if (!mailboxCache.length) { toast('أضف صندوق إيميل أولاً'); return; }
   const sel = document.getElementById('slot-mailbox');
-  const mbType = m => (m.ms_connected || m.provider === 'outlook' || (!m.provider && /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(m.email || ''))) ? 'Outlook' : (m.provider === 'other' ? 'إيميل آخر' : m.provider === 'tempmail' ? 'تيمب ميل' : 'Gmail');
+  const mbType = m => (m.ms_connected || m.provider === 'outlook' || (!m.provider && /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(m.email || ''))) ? 'Outlook' : (m.provider === 'other' ? 'إيميل آخر' : m.provider === 'tempmail' ? 'تيمب ميل' : m.provider === 'totp' ? 'تطبيق مصادقة' : 'Gmail');
   sel.innerHTML = mailboxCache.map(m => `<option value="${m.id}">${escapeHtml(m.email)} (${mbType(m)})</option>`).join('');
   const ls = document.getElementById('slot-list');
   ls.innerHTML = '<option value="">بدون قائمة</option>' + listsCache.map(l => `<option value="${l.id}">${escapeHtml(l.name)}</option>`).join('');

@@ -12,6 +12,7 @@ import { TEMP_SERVICES, tempServiceAvailable, isValidTempEmail, baselineTempInbo
 import { outlookEnabled, getOutlookAuthUrl, exchangeOutlookCode, getOutlookAddress, storeOutlookTokens, pollOutlookMailboxes } from './outlook.js';
 import { extractCode } from './extract.js';
 import { storeCodeForMailbox, purgeExpiredCodes } from './codes.js';
+import { parseTotpInput, packTotp, storeCurrentTotp } from './totp.js';
 import {
   gmailEnabled, makeOAuthState, parseOAuthState,
   getAuthUrl, exchangeCode, getGmailAddress,
@@ -1109,7 +1110,8 @@ app.get('/api/mailboxes', authMiddleware, (req, res) => {
            CASE WHEN gmail_refresh_token IS NOT NULL THEN 1 ELSE 0 END as gmail_connected,
            CASE WHEN password LIKE '${IMAP_MARK}%' THEN 1 ELSE 0 END as imap_connected,
            CASE WHEN ms_refresh_token IS NOT NULL THEN 1 ELSE 0 END as ms_connected,
-           temp_service
+           temp_service,
+           CASE WHEN totp_secret IS NOT NULL THEN 1 ELSE 0 END as totp_connected
     FROM mailboxes WHERE seller_id = ?
   `).all(req.seller.id);
   res.json(rows);
@@ -1119,7 +1121,7 @@ app.get('/api/mailboxes', authMiddleware, (req, res) => {
 app.post('/api/mailboxes', authMiddleware, (req, res) => {
   const email = str(req.body?.email, 254).trim(), label = str(req.body?.label, 100);
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'البريد الإلكتروني مطلوب' });
-  const provider = req.body?.provider === 'outlook' ? 'outlook' : req.body?.provider === 'gmail' ? 'gmail' : req.body?.provider === 'other' ? 'other' : req.body?.provider === 'tempmail' ? 'tempmail' : null;
+  const provider = req.body?.provider === 'outlook' ? 'outlook' : req.body?.provider === 'gmail' ? 'gmail' : req.body?.provider === 'other' ? 'other' : req.body?.provider === 'tempmail' ? 'tempmail' : req.body?.provider === 'totp' ? 'totp' : null;
   // نوع البريد لازم يطابق الإيميل: gmail.com عند قوقل (ما ينفع كـ Outlook) و outlook/hotmail/live/msn عند مايكروسوفت
   if (provider === 'outlook' && /@(gmail|googlemail)\.com$/i.test(email))
     return res.status(400).json({ error: 'هذا إيميل قوقل (Gmail). اختر «قوقل» بدل مايكروسوفت.' });
@@ -1157,6 +1159,7 @@ app.post('/api/mailboxes/:id/imap-connect', authMiddleware, async (req, res) => 
   if (!mailbox) return res.status(404).json({ error: 'not_found' });
   if (mailbox.gmail_refresh_token) return res.status(400).json({ error: 'gmail_connected', message: 'الصندوق مربوط بـ Gmail. اقطع الاتصال أولاً.' });
   if (mailbox.temp_service) return res.status(400).json({ error: 'already_connected', message: 'الصندوق مربوط كتيمب ميل. اقطع الاتصال أولاً.' });
+  if (mailbox.totp_secret) return res.status(400).json({ error: 'already_connected', message: 'الصندوق مربوط بتطبيق مصادقة. اقطع الاتصال أولاً.' });
   // Google shows app passwords in groups of four separated by spaces — strip them.
   const pass = String(req.body?.password || '').replace(/\s+/g, '');
   if (pass.length < 8 || pass.length > 128) return res.status(400).json({ error: 'bad_password', message: 'كلمة مرور التطبيق غير صحيحة.' });
@@ -1190,7 +1193,7 @@ app.post('/api/mailboxes/:id/tempmail-connect', authMiddleware, async (req, res)
   }
   const mailbox = db.prepare('SELECT * FROM mailboxes WHERE id = ? AND seller_id = ?').get(req.params.id, req.seller.id);
   if (!mailbox) return res.status(404).json({ error: 'not_found' });
-  if (mailbox.gmail_refresh_token || mailbox.ms_refresh_token || String(mailbox.password || '').startsWith(IMAP_MARK))
+  if (mailbox.gmail_refresh_token || mailbox.ms_refresh_token || mailbox.totp_secret || String(mailbox.password || '').startsWith(IMAP_MARK))
     return res.status(400).json({ error: 'already_connected', message: 'الصندوق مربوط بطريقة ثانية. اقطع الاتصال أولاً.' });
   const service = String(req.body?.service || '');
   if (!TEMP_SERVICES[service]) return res.status(400).json({ error: 'bad_service', message: 'اختر موقع التيمب ميل.' });
@@ -1212,6 +1215,30 @@ app.post('/api/mailboxes/:id/tempmail-connect', authMiddleware, async (req, res)
 
 app.post('/api/mailboxes/:id/tempmail-disconnect', authMiddleware, (req, res) => {
   const r = db.prepare(`UPDATE mailboxes SET temp_service = NULL, temp_secret = NULL, status = 'active', last_error = NULL WHERE id = ? AND seller_id = ? AND temp_service IS NOT NULL`)
+    .run(req.params.id, req.seller.id);
+  res.json({ ok: true, changed: r.changes });
+});
+
+// ربط «تطبيق مصادقة» (Google Authenticator وغيره) — نحفظ مفتاح الإعداد مشفّراً ونحسب الكود بأنفسنا (totp.js).
+// المفتاح لا يرجع أبداً في أي رد: الزبون يشوف الكود فقط.
+app.post('/api/mailboxes/:id/totp-connect', authMiddleware, (req, res) => {
+  if (!rateLimit(`totp-connect:${req.seller.id}`, 8, 15 * 60_000)) {
+    return res.status(429).json({ error: 'rate_limited', message: 'محاولات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' });
+  }
+  const mailbox = db.prepare('SELECT * FROM mailboxes WHERE id = ? AND seller_id = ?').get(req.params.id, req.seller.id);
+  if (!mailbox) return res.status(404).json({ error: 'not_found' });
+  if (mailbox.gmail_refresh_token || mailbox.ms_refresh_token || mailbox.temp_service || String(mailbox.password || '').startsWith(IMAP_MARK))
+    return res.status(400).json({ error: 'already_connected', message: 'الصندوق مربوط بطريقة ثانية. اقطع الاتصال أولاً.' });
+  const cfg = parseTotpInput(typeof req.body?.secret === 'string' ? req.body.secret : '');
+  if (!cfg) return res.status(400).json({ error: 'bad_secret', message: 'مفتاح الإعداد غير صحيح. انسخه كامل من صفحة تفعيل التحقق بخطوتين.' });
+  const now = Math.floor(Date.now() / 1000);
+  db.prepare(`UPDATE mailboxes SET totp_secret = ?, status = 'active', last_error = NULL, last_sync = ? WHERE id = ?`)
+    .run(packTotp(cfg), now, mailbox.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/mailboxes/:id/totp-disconnect', authMiddleware, (req, res) => {
+  const r = db.prepare(`UPDATE mailboxes SET totp_secret = NULL, status = 'active', last_error = NULL WHERE id = ? AND seller_id = ? AND totp_secret IS NOT NULL`)
     .run(req.params.id, req.seller.id);
   res.json({ ok: true, changed: r.changes });
 });
@@ -1473,6 +1500,9 @@ app.get('/api/code/:token', async (req, res) => {
     markTempHot(slot.mailbox_id);
     const tmb = db.prepare('SELECT * FROM mailboxes WHERE id = ? AND temp_service IS NOT NULL').get(slot.mailbox_id);
     if (tmb) await Promise.race([pollTempMailbox(db, tmb), new Promise(r => setTimeout(r, 6_000).unref())]).catch(() => {});
+    // تطبيق مصادقة: نحسب الكود الحالي (بدون تصفير المحاولات) — لا يغيّر شكل الرد
+    const totpBox = db.prepare('SELECT id, totp_secret FROM mailboxes WHERE id = ? AND totp_secret IS NOT NULL').get(slot.mailbox_id);
+    if (totpBox) await storeCurrentTotp(db, totpBox).catch(() => {});
   }
   if (attempts >= 2) {
     return res.json({

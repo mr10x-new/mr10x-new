@@ -198,6 +198,8 @@ for (const c of ['ms_refresh_token TEXT', 'ms_access_token TEXT', 'ms_token_expi
 for (const c of ['temp_service TEXT', 'temp_secret TEXT']) {
   migrate(`ALTER TABLE mailboxes ADD COLUMN ${c} DEFAULT NULL`);
 }
+// Authenticator-app mailboxes (totp.js): the encrypted setup key
+migrate(`ALTER TABLE mailboxes ADD COLUMN totp_secret TEXT DEFAULT NULL`);
 
 // F-11: clean up stale verification and reset records (older than 24h past expiry)
 db.prepare('DELETE FROM email_verifications WHERE expires_at < unixepoch() - 86400').run();
