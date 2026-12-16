@@ -1292,6 +1292,19 @@ body {
   </div>
 </div>
 
+<div class="modal-overlay" id="pay-modal" onclick="if(event.target===this)closeModal('pay-modal')">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title">اختر باقتك</span>
+      <button class="modal-close" onclick="closeModal('pay-modal')">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="pay-plans" style="display:grid;gap:10px"></div>
+      <div class="modal-err" id="pay-err"></div>
+      <div class="modal-hint" style="margin-top:12px">الدفع عن طريق تاب: Apple Pay ومدى والبطاقات. الاشتراك 30 يوم ويتفعّل تلقائياً بعد الدفع.</div>
+    </div>
+  </div>
+</div>
 <div class="modal-overlay" id="temp-modal" onclick="if(event.target===this)closeModal('temp-modal')">
   <div class="modal imap-modal">
     <div class="modal-header">

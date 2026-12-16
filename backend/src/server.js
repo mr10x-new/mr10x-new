@@ -1582,6 +1582,54 @@ async function fetchTapCharge(chargeId) {
   return r.json();
 }
 
+// ─── Checkout: Tap hosted payment page (Apple Pay, mada, cards) ───────────────
+// Prices live on the server only; the client just names the plan.
+const PLAN_PRICES = { plan1: 30, plan2: 60, plan3: 139 };
+const PLAN_LABELS = { plan1: 'الباقة الأساسية', plan2: 'الباقة الشاملة', plan3: 'الباقة المتقدمة' };
+
+app.get('/api/pay/config', authMiddleware, (req, res) => {
+  res.json({ enabled: !!process.env.TAP_SECRET_KEY, plans: Object.entries(PLAN_PRICES).map(([id, price]) => ({ id, price, label: PLAN_LABELS[id] })) });
+});
+
+app.post('/api/pay/checkout', authMiddleware, async (req, res) => {
+  if (!rateLimit(`checkout:${req.seller.id}`, 6, 10 * 60_000)) return res.status(429).json({ error: 'rate_limited', message: 'محاولات كثيرة. انتظر شوي وحاول مرة ثانية.' });
+  if (!process.env.TAP_SECRET_KEY) return res.status(503).json({ error: 'payments_not_configured', message: 'الدفع الإلكتروني غير متاح حالياً. جدّد عن طريق الواتساب.' });
+  const plan = String(req.body?.plan || '');
+  if (!PLAN_PRICES[plan]) return res.status(400).json({ error: 'bad_plan' });
+  const seller = db.prepare('SELECT id, name, email FROM sellers WHERE id = ?').get(req.seller.id);
+  const base = String(process.env.BASE_URL || 'https://mr10x.co').replace(/\/$/, '');
+  const body = {
+    amount: PLAN_PRICES[plan], currency: 'SAR', customer_initiated: true, threeDSecure: true, save_card: false,
+    description: `Mr10x — ${PLAN_LABELS[plan]} (30 يوم)`,
+    metadata: { seller_id: seller.id, plan },
+    reference: { transaction: randomUUID().slice(0, 30) },
+    customer: { first_name: String(seller.name || 'Mr10x').slice(0, 40), email: seller.email },
+    source: { id: 'src_all' },
+    post: { url: `${base}/api/pay/tap-webhook` },
+    redirect: { url: `${base}/index.html?paid=1` },
+  };
+  try {
+    const r = await fetch(`${TAP_API_BASE}/v2/charges`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.TAP_SECRET_KEY}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(15_000),
+    });
+    const charge = await r.json().catch(() => ({}));
+    const url = String(charge?.transaction?.url || '');
+    let host = '';
+    try { host = new URL(url).hostname; } catch {}
+    const tapHost = host === 'tap.company' || host.endsWith('.tap.company') || (TAP_API_BASE.startsWith('http://127.0.0.1') && host === '127.0.0.1');
+    if (!r.ok || !tapHost) {
+      console.error(`[Checkout] Tap charge failed (${r.status})`, charge?.errors?.[0]?.description || '');
+      return res.status(502).json({ error: 'checkout_failed', message: 'تعذّر فتح صفحة الدفع. حاول مرة ثانية.' });
+    }
+    res.json({ url });
+  } catch (err) {
+    console.error('[Checkout] error:', err.message);
+    res.status(502).json({ error: 'checkout_failed', message: 'تعذّر فتح صفحة الدفع. حاول مرة ثانية.' });
+  }
+});
+
 app.post('/api/pay/tap-webhook', async (req, res) => {
   if (!rateLimit(`tap:${req.ip}`, 30, 60_000)) return res.status(429).json({ error: 'Too many requests' });
   if (!process.env.TAP_SECRET_KEY) {
@@ -1614,16 +1662,27 @@ app.post('/api/pay/tap-webhook', async (req, res) => {
         const expiresAt = Math.floor(Date.now() / 1000) + (30 * 86400); // +30 days
 
         if (seller) {
-          db.prepare('UPDATE sellers SET subscription_expires_at = ? WHERE id = ?')
-            .run(expiresAt, seller.id);
-
-          // Log the payment for revenue tracking (ignore duplicate charge_id)
+          // Log the payment first: a charge id is activated once only (Tap retries the webhook)
+          let fresh = true;
           try {
             db.prepare('INSERT INTO tap_payments (id, charge_id, seller_id, email, amount, currency) VALUES (?, ?, ?, ?, ?, ?)')
               .run(randomUUID(), chargeId, seller.id, email, amount, currency);
-          } catch (dupErr) { /* duplicate charge_id — idempotent */ }
+          } catch (dupErr) { fresh = false; /* duplicate charge_id — already handled */ }
 
-          console.log(`[TapWebhook] Activated seller ${seller.id} (charge ${chargeId}) until ${new Date(expiresAt * 1000).toISOString()}`);
+          if (fresh) {
+            // Renewing before expiry keeps the remaining days
+            const cur = db.prepare('SELECT subscription_expires_at FROM sellers WHERE id = ?').get(seller.id)?.subscription_expires_at || 0;
+            const base = Math.max(cur, Math.floor(Date.now() / 1000));
+            const until = cur > Math.floor(Date.now() / 1000) ? base + 30 * 86400 : expiresAt;
+            // Plan bought through /api/pay/checkout (metadata is set by our server and read back from Tap)
+            const plan = str(charge?.metadata?.plan, 8);
+            if (PLAN_PRICES[plan] && amount >= PLAN_PRICES[plan]) {
+              db.prepare('UPDATE sellers SET subscription_expires_at = ?, plan_type = ? WHERE id = ?').run(until, plan, seller.id);
+            } else {
+              db.prepare('UPDATE sellers SET subscription_expires_at = ? WHERE id = ?').run(until, seller.id);
+            }
+            console.log(`[TapWebhook] Activated seller ${seller.id} (charge ${chargeId}) until ${new Date(until * 1000).toISOString()}`);
+          }
         } else {
           // Seller not found — log charge anyway for manual follow-up
           try {

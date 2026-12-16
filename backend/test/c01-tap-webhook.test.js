@@ -69,3 +69,64 @@ test('garbage charge id → 400; array body → 400', async () => {
   assert.equal((await api('POST', '/api/pay/tap-webhook', { body: { object: 'charge', id: '../x' } })).status, 400);
   assert.equal((await api('POST', '/api/pay/tap-webhook', { body: [1, 2] })).status, 400);
 });
+
+// ── Checkout (Tap hosted page) ──
+test('checkout: price comes from the server; Tap charge carries seller, plan, webhook and redirect', async () => {
+  const s = await makeSeller();
+  let sent = null;
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (String(url) === `${process.env.TAP_API_BASE}/v2/charges` && opts?.method === 'POST') {
+      sent = JSON.parse(opts.body);
+      return new Response(JSON.stringify({ id: 'chg_new_0100', transaction: { url: 'https://checkout.tap.company/?mode=page&token=abc' } }), { status: 200 });
+    }
+    return orig(url, opts);
+  };
+  try {
+    const bad = await api('POST', '/api/pay/checkout', { token: s.token, body: { plan: 'plan9' } });
+    assert.equal(bad.status, 400);
+    const r = await api('POST', '/api/pay/checkout', { token: s.token, body: { plan: 'plan3', amount: 1 } });
+    assert.equal(r.status, 200, r.text);
+    assert.match(r.json.url, /^https:\/\/checkout\.tap\.company\//);
+    assert.equal(sent.amount, 139, 'client cannot set the amount');
+    assert.equal(sent.currency, 'SAR');
+    assert.deepEqual(sent.metadata, { seller_id: s.id, plan: 'plan3' });
+    assert.equal(sent.customer.email, s.email);
+    assert.equal(sent.source.id, 'src_all');
+    assert.match(sent.post.url, /\/api\/pay\/tap-webhook$/);
+  } finally { globalThis.fetch = orig; }
+});
+
+test('checkout: a non-Tap redirect URL from the gateway is refused; needs login', async () => {
+  const s = await makeSeller();
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => String(url).endsWith('/v2/charges')
+    ? new Response(JSON.stringify({ transaction: { url: 'https://evil.example/pay' } }), { status: 200 })
+    : orig(url, opts);
+  try {
+    const r = await api('POST', '/api/pay/checkout', { token: s.token, body: { plan: 'plan1' } });
+    assert.equal(r.status, 502);
+    assert.equal((await api('POST', '/api/pay/checkout', { body: { plan: 'plan1' } })).status, 401);
+  } finally { globalThis.fetch = orig; }
+});
+
+test('webhook: paid plan sets plan_type; renewing early keeps remaining days; replay adds nothing', async () => {
+  const s = await makeSeller();
+  const now = Math.floor(Date.now() / 1000);
+  db.prepare("UPDATE sellers SET subscription_expires_at = ?, plan_type = 'plan1' WHERE id = ?").run(now + 10 * 86400, s.id);
+  charges.set('chg_plan_0101', { id: 'chg_plan_0101', status: 'CAPTURED', amount: 60, currency: 'SAR', customer: { email: s.email }, metadata: { seller_id: s.id, plan: 'plan2' } });
+  await api('POST', '/api/pay/tap-webhook', { body: { id: 'chg_plan_0101', object: 'charge' } });
+  const row = db.prepare('SELECT subscription_expires_at e, plan_type p FROM sellers WHERE id = ?').get(s.id);
+  assert.equal(row.p, 'plan2');
+  assert.ok(row.e >= now + 39 * 86400 && row.e <= now + 41 * 86400, 'remaining 10 days + 30');
+  await api('POST', '/api/pay/tap-webhook', { body: { id: 'chg_plan_0101', object: 'charge' } });
+  assert.equal(expiry(s.id), row.e, 'replayed webhook does not extend again');
+});
+
+test('webhook: paying less than the plan price does not upgrade the plan', async () => {
+  const s = await makeSeller();
+  db.prepare("UPDATE sellers SET plan_type = 'plan1' WHERE id = ?").run(s.id);
+  charges.set('chg_cheap_0102', { id: 'chg_cheap_0102', status: 'CAPTURED', amount: 30, currency: 'SAR', customer: { email: s.email }, metadata: { plan: 'plan3' } });
+  await api('POST', '/api/pay/tap-webhook', { body: { id: 'chg_cheap_0102', object: 'charge' } });
+  assert.equal(db.prepare('SELECT plan_type p FROM sellers WHERE id = ?').get(s.id).p, 'plan1');
+});

@@ -305,6 +305,7 @@ async function loadProfile() {
 
   const msg = encodeURIComponent(`مرحباً، أريد تجديد اشتراكي في MR10X - ${me.name || ''}`);
   document.getElementById('renew-wa-link').href = `https://wa.me/${RENEWAL_WHATSAPP}?text=${msg}`;
+  setupPayButtons();
 
   // ── بانر الفترة المجانية ──
   const trialBanner = document.getElementById('trial-banner');
@@ -1108,4 +1109,49 @@ async function generateLinks(btn, mailboxId) {
     await loadSlots();
     toast(`تم توليد ${made} رابط ✓`);
   }
+}
+
+// ── الدفع عن طريق تاب (Apple Pay / مدى / بطاقات) ──
+let payConfig = null;
+async function setupPayButtons() {
+  try {
+    if (!payConfig) { const r = await apiFetch('/api/pay/config'); payConfig = r.ok ? await r.json() : { enabled: false }; }
+  } catch { payConfig = { enabled: false }; }
+  if (!payConfig.enabled) return; // يبقى التجديد عن طريق الواتساب
+  for (const id of ['renew-wa-link', 'trial-subscribe-link']) {
+    const a = document.getElementById(id);
+    if (!a || a.dataset.payBound) continue;
+    a.dataset.payBound = '1';
+    a.removeAttribute('target');
+    a.addEventListener('click', e => { e.preventDefault(); openPayModal(); });
+  }
+}
+function openPayModal() {
+  const box = document.getElementById('pay-plans');
+  document.getElementById('pay-err').style.display = 'none';
+  box.innerHTML = (payConfig.plans || []).map(p =>
+    `<button class="btn-primary" data-plan="${escapeHtml(p.id)}" style="display:flex;justify-content:space-between;align-items:center">
+       <span>${escapeHtml(p.label)}${sellerPlan === p.id ? ' (باقتك الحالية)' : ''}</span><span>${Number(p.price)} ر.س / شهر</span></button>`).join('');
+  box.querySelectorAll('button[data-plan]').forEach(b => b.addEventListener('click', () => startCheckout(b.dataset.plan, b)));
+  openModal('pay-modal');
+}
+async function startCheckout(plan, btn) {
+  const err = document.getElementById('pay-err');
+  err.style.display = 'none';
+  document.querySelectorAll('#pay-plans button').forEach(b => { b.disabled = true; });
+  const label = btn.innerHTML; btn.textContent = 'جاري فتح صفحة الدفع…';
+  try {
+    const r = await apiFetch('/api/pay/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plan }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.url) { window.location.href = d.url; return; }
+    err.textContent = d.message || 'تعذّر فتح صفحة الدفع.'; err.style.display = 'block';
+  } catch { err.textContent = 'تعذّر الاتصال. حاول مرة ثانية.'; err.style.display = 'block'; }
+  btn.innerHTML = label;
+  document.querySelectorAll('#pay-plans button').forEach(b => { b.disabled = false; });
+}
+// رجوع من صفحة الدفع
+if (new URLSearchParams(location.search).get('paid') === '1') {
+  history.replaceState(null, '', location.pathname);
+  setTimeout(() => { try { toast('وصلنا الدفع ✓ اشتراكك يتفعّل خلال لحظات'); } catch {} }, 800);
+  setTimeout(() => { try { loadProfile(); } catch {} }, 6000);
 }
