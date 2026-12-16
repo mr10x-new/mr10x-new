@@ -850,6 +850,11 @@ body {
 
 .prov-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .prov-btn { flex: 1 1 30%; min-width: 0; background: var(--bg); border: 1.5px solid var(--border); color: var(--muted); border-radius: 10px; padding: 11px 8px; font-family: inherit; font-weight: 700; font-size: 14px; cursor: pointer; }
+.assist-open { display: block; width: 100%; margin-top: 12px; background: var(--accent-dim); border: 1px dashed var(--accent); color: var(--accent); border-radius: 10px; padding: 10px; font-family: inherit; font-weight: 700; font-size: 13px; cursor: pointer; }
+.assist-msg { border-radius: 12px; padding: 9px 12px; margin-bottom: 8px; font-size: 13px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+.assist-msg.me { background: var(--accent-dim); color: var(--text); margin-right: 30px; }
+.assist-msg.bot { background: var(--bg); border: 1px solid var(--border); color: var(--text); margin-left: 30px; }
+.btn-primary:disabled { opacity: .45; cursor: not-allowed; filter: grayscale(.4); }
 .prov-btn.active { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
 .modal-field label {
   display: block;
@@ -1283,7 +1288,8 @@ body {
           <input type="password" id="imap-pass" placeholder="xxxx xxxx xxxx xxxx" dir="ltr" autocomplete="off" spellcheck="false" aria-label="كلمة مرور التطبيق">
         </div>
         <button class="btn-primary" id="imap-submit" style="margin-top:12px;" onclick="submitImap()">ربط الصندوق</button>
-        <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
+        <button type="button" class="assist-open" onclick="openAssistant()">🤖 ما عرفت تربط إيميلك؟ خلّ المساعد يعلمك خطوة بخطوة</button>
+      <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
       </div>
 
       <div class="modal-hint">
@@ -1312,8 +1318,25 @@ body {
       <div class="imap-warn" style="display:block">تنبيه: أي أحد يعرف عنوان التيمب ميل يقدر يفتح رسايله من موقع التيمب ميل نفسه، والموقع ممكن يحذف العنوان في أي وقت. للحسابات المهمة استخدم إيميل حقيقي.</div>
       <div class="modal-err" id="temp-err"></div>
       <button class="btn-primary" id="temp-submit" style="margin-top:12px;" onclick="submitTemp()">ربط الصندوق</button>
+      <button type="button" class="assist-open" onclick="openAssistant()">🤖 ما عرفت تربط إيميلك؟ خلّ المساعد يعلمك خطوة بخطوة</button>
       <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
       <div class="modal-hint">نقرأ الصندوق بس لما الزبون يفتح رابطه، ونطلع منه كود التحقق.</div>
+    </div>
+  </div>
+</div>
+<div class="modal-overlay" id="assist-modal" onclick="if(event.target===this)closeModal('assist-modal')" style="z-index:1100">
+  <div class="modal imap-modal">
+    <div class="modal-header">
+      <span class="modal-title">🤖 مساعد الربط</span>
+      <button class="modal-close" onclick="closeModal('assist-modal')">✕</button>
+    </div>
+    <div class="modal-body imap-body" id="assist-log" style="min-height:220px"></div>
+    <div style="padding:12px 16px;border-top:1px solid var(--border)">
+      <div style="display:flex;gap:8px">
+        <input type="text" id="assist-input" maxlength="1500" placeholder="مثلاً: إيميلي Yahoo وما عرفت أربطه" style="flex:1" onkeydown="if(event.key==='Enter')sendAssistant()">
+        <button class="btn-sm accent" id="assist-send" onclick="sendAssistant()">إرسال</button>
+      </div>
+      <div class="modal-hint" style="margin-top:6px">لا تكتب هنا أي كلمة سر أو كود. ما انحلّت؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a></div>
     </div>
   </div>
 </div>
@@ -1328,6 +1351,7 @@ body {
       <button class="btn-primary" id="own-copy" style="margin-bottom:12px">نسخ الإيميل</button>
       <div class="modal-hint" id="own-intro">سوّ فيه حسابك في ChatGPT أو Claude أو أي اشتراك. الإيميل مربوط تلقائياً: الأكواد تروح للزبون في رابطه دايماً، وكل الرسايل والأكواد تطلع لك هنا.</div>
       <div id="own-messages" style="margin-top:12px"></div>
+      <button type="button" class="assist-open" onclick="openAssistant()">🤖 ما عرفت تربط إيميلك؟ خلّ المساعد يعلمك خطوة بخطوة</button>
       <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
     </div>
   </div>
@@ -1352,6 +1376,7 @@ body {
       <div class="imap-warn" style="display:block">المفتاح هذا يطلع كل أكواد الحساب، فنحفظه مشفّر وما نعرضه لأحد أبداً. الزبون يشوف الكود الحالي بس، ومرتين لكل رابط. وتقدر تصفّر المحاولات من الرابط نفسه.</div>
       <div class="modal-err" id="totp-err"></div>
       <button class="btn-primary" id="totp-submit" style="margin-top:12px;" onclick="submitTotp()">ربط التطبيق</button>
+      <button type="button" class="assist-open" onclick="openAssistant()">🤖 ما عرفت تربط إيميلك؟ خلّ المساعد يعلمك خطوة بخطوة</button>
       <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
       <div class="modal-hint">بعد الربط حط نفس المفتاح في تطبيقك بعد (أو امسح الـQR فيه)، وأكّد التفعيل في الموقع بالكود.</div>
     </div>
@@ -1369,21 +1394,21 @@ body {
       <div class="modal-field">
         <label>نوع البريد</label>
         <div class="prov-row" id="mb-provider" data-value="gmail">
-          <button type="button" class="prov-btn" data-prov="ownmail" id="prov-ownmail" onclick="pickProvider('ownmail')">سوّ إيميل جديد ✨</button>
+          <button type="button" class="prov-btn" data-prov="ownmail" id="prov-ownmail" onclick="pickProvider('ownmail')">ولّد إيميل عشوائي للاشتراك في برنامج ✨</button>
           <button type="button" class="prov-btn active" data-prov="gmail" onclick="pickProvider('gmail')">قوقل (Gmail)</button>
           <button type="button" class="prov-btn" data-prov="outlook" onclick="pickProvider('outlook')">مايكروسوفت (Outlook)</button>
-          <button type="button" class="prov-btn" data-prov="other" onclick="pickProvider('other')">إيميل آخر</button>
+          <button type="button" class="prov-btn" data-prov="other" onclick="pickProvider('other')">إيميل آخر (IMAP)</button>
           <button type="button" class="prov-btn" data-prov="tempmail" onclick="pickProvider('tempmail')">تيمب ميل</button>
           <button type="button" class="prov-btn" data-prov="totp" onclick="pickProvider('totp')">تطبيق مصادقة</button>
         </div>
         <div class="imap-step" id="mb-own-hint" style="display:none;margin-top:10px;font-size:13px;line-height:1.8;color:var(--muted)">
-          <b style="color:var(--text)">بدل ما تسوي حساب Gmail أو Outlook… سوّ إيميل بضغطة وحدة</b><br>
+          <b style="color:var(--text)">بدل ما تسوي حساب Gmail أو Outlook… ولّد إيميل عشوائي بضغطة وحدة</b><br>
           ١. اضغط «توليد الإيميل» ويطلع لك إيميل جديد جاهز، انسخه.<br>
           ٢. روح سوّ فيه حسابك في <b dir="ltr">ChatGPT</b> أو <b dir="ltr">Claude</b> أو أي اشتراك تبيعه.<br>
           ٣. ارجع هنا وسوّ روابط الزبائن من الصندوق. الإيميل <b style="color:var(--text)">مربوط تلقائياً من البداية</b>، ما يحتاج كلمة سر ولا أي ربط.<br>
           ٤. أي كود يوصل للإيميل يروح للزبون في رابطه <b style="color:var(--text)">دايماً</b> وخلال ثواني.<br>
           ٥. وأنت تشوف كل الرسايل والأكواد (مثل رابط تفعيل الحساب) من زر «الرسايل والأكواد» في الصندوق.
-          <div id="mb-own-soon" style="display:none;margin-top:8px;color:var(--accent);font-weight:700">قريباً — الخدمة تنفتح خلال أيام.</div>
+          <div id="mb-own-soon" style="display:none;margin-top:8px;color:var(--accent);font-weight:700">⏳ قريباً — الخدمة تنفتح خلال أيام، والزر يشتغل تلقائياً أول ما تنفتح.</div>
         </div>
         <div class="imap-step" id="mb-totp-hint" style="display:none;margin-top:10px;font-size:13px;line-height:1.8;color:var(--muted)">
           <b style="color:var(--text)">لو الحساب يطلب الكود من تطبيق في الجوال، مو من الإيميل</b><br>
@@ -1410,7 +1435,7 @@ body {
           • ادخل الموقع وانسخ الإيميل.<br>
           • هنا: أضف الإيميل ← «ربط التيمب ميل» ← اختر temp-mail.org (لو مكتوب «قريباً» استخدم موقع ثاني).<br><br>
           <b style="color:#fca5a5">✗ mohmal.com ما ينربط</b> لأن إيميله يشتغل بس في متصفحك.<br>
-          ⚠ مواقع التيمب ميل ممكن تحذف الإيميل بعد فترة. للحسابات المهمة استخدم «سوّ إيميل جديد ✨».
+          ⚠ مواقع التيمب ميل ممكن تحذف الإيميل بعد فترة. للحسابات المهمة استخدم «ولّد إيميل عشوائي ✨».
         </div>
         <div class="imap-step" id="mb-other-hint" style="display:none;margin-top:10px;font-size:13px;line-height:1.8;color:var(--muted)">
           <b style="color:var(--text)">وش يعني IMAP؟</b><br>
@@ -1421,7 +1446,7 @@ body {
           <b style="color:var(--text)">ما ينربط إذا:</b><br>
           ✗ إيميلك «تحويل» بس (Forwarding) بدون صندوق بريد.<br>
           ✗ إعدادات حسابك ما فيها «كلمة مرور التطبيق» ولا خيار IMAP.<br>
-          ما تدري؟ جرّب. لو ما انربط نقول لك السبب، وتقدر تستخدم «سوّ إيميل جديد ✨» بدال.
+          ما تدري؟ جرّب. لو ما انربط نقول لك السبب، وتقدر تستخدم «ولّد إيميل عشوائي ✨» بدال.
         </div>
       </div>
       <div class="modal-field" id="mb-email-field">
@@ -1439,6 +1464,7 @@ body {
         اختر نوع البريد واكتب الإيميل. بعد الإضافة اضغط زر الربط على بطاقة الصندوق، وبعدها يطلع «✓ حسابك مربوط».
       </div>
       <button class="btn-primary" id="mb-add-btn" style="margin-top:16px;" onclick="addMailbox()">إضافة الصندوق</button>
+      <button type="button" class="assist-open" onclick="openAssistant()">🤖 ما عرفت تربط إيميلك؟ خلّ المساعد يعلمك خطوة بخطوة</button>
       <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
     </div>
   </div>
@@ -1488,8 +1514,8 @@ body {
         <input type="email" id="slot-account-email" placeholder="account@example.com" dir="ltr">
       </div>
       <div class="modal-field">
-        <label>كلمة مرور الحساب</label>
-        <input type="password" id="slot-account-pass" placeholder="••••••••" dir="ltr" autocomplete="new-password">
+        <label>كلمة مرور الحساب <span style="color:#f87171">*</span></label>
+        <input type="password" id="slot-account-pass" required placeholder="••••••••" dir="ltr" autocomplete="new-password">
       </div>
       <div class="modal-field">
         <label>عدد الروابط</label>

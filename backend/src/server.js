@@ -13,6 +13,7 @@ import { outlookEnabled, getOutlookAuthUrl, exchangeOutlookCode, getOutlookAddre
 import { extractCode } from './extract.js';
 import { storeCodeForMailbox, purgeExpiredCodes } from './codes.js';
 import { parseTotpInput, packTotp, storeCurrentTotp } from './totp.js';
+import { assistantReady, askAssistant, WHATSAPP } from './assistant.js';
 import { ownMailDomain, ownMailReady, isOwnMailAddress, newOwnMailAddress, inboundAuthorized, deliverOwnMail, purgeOwnMail } from './ownmail.js';
 import {
   gmailEnabled, makeOAuthState, parseOAuthState,
@@ -1249,6 +1250,24 @@ app.post('/api/mailboxes/:id/totp-disconnect', authMiddleware, (req, res) => {
   const r = db.prepare(`UPDATE mailboxes SET totp_secret = NULL, status = 'active', last_error = NULL WHERE id = ? AND seller_id = ? AND totp_secret IS NOT NULL`)
     .run(req.params.id, req.seller.id);
   res.json({ ok: true, changed: r.changes });
+});
+
+// «مساعد الربط» (assistant.js) — للمتجر المسجّل فقط، بحد استخدام
+app.get('/api/assistant/config', authMiddleware, (req, res) => {
+  res.json({ available: assistantReady(), whatsapp: WHATSAPP });
+});
+app.post('/api/assistant', authMiddleware, async (req, res) => {
+  if (!assistantReady()) return res.status(503).json({ error: 'unavailable', whatsapp: WHATSAPP });
+  if (!rateLimit(`assistant:${req.seller.id}`, 30, 60 * 60_000) || !rateLimit('assistant:all', 600, 60 * 60_000))
+    return res.status(429).json({ error: 'rate_limited', message: 'سألت كثير الحين. جرّب بعد شوي أو كلمنا واتساب.', whatsapp: WHATSAPP });
+  try {
+    const reply = await askAssistant(req.body?.messages);
+    res.json({ reply });
+  } catch (e) {
+    if (e.code === 'bad_input') return res.status(400).json({ error: 'bad_input' });
+    console.error('[assistant]', e.message);
+    res.status(502).json({ error: 'upstream', message: 'المساعد مو متاح الحين. كلمنا واتساب.', whatsapp: WHATSAPP });
+  }
 });
 
 // «إيميل Mr10x»

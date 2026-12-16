@@ -722,6 +722,52 @@ async function openOwnMessages(mailboxId, justCreated) {
     </div>`).join('') : '<div class="modal-hint">ما وصل شي للحين. الرسايل تبقى 3 أيام.</div>';
 }
 
+// «مساعد الربط» — Claude يعلّم المتجر يربط إيميله خطوة بخطوة، وإذا ما انحلت يوجهه للواتساب
+let assistHistory = [];
+let assistAvailable = null;
+const WA_LINK = 'https://wa.me/966580198626';
+function assistRender() {
+  const log = document.getElementById('assist-log');
+  const linkify = t => escapeHtml(t).replace(/https?:\/\/[^\s<>"']+/g, u => `<a href="${u}" target="_blank" rel="noopener noreferrer nofollow" style="color:var(--accent);word-break:break-all">${u}</a>`);
+  log.innerHTML = assistHistory.map(m => `<div class="assist-msg ${m.role === 'user' ? 'me' : 'bot'}">${linkify(m.content)}</div>`).join('');
+  log.scrollTop = log.scrollHeight;
+}
+async function openAssistant() {
+  openModal('assist-modal');
+  if (assistAvailable === null) {
+    try { const r = await apiFetch('/api/assistant/config'); assistAvailable = r.ok && (await r.json()).available; } catch { assistAvailable = false; }
+  }
+  if (!assistHistory.length) {
+    assistHistory = [{ role: 'assistant', content: assistAvailable
+      ? 'هلا! 👋 قل لي وش نوع إيميلك (Gmail، Outlook، Yahoo، تيمب ميل…) ووين وقفت، وأعلمك خطوة بخطوة.'
+      : 'المساعد مو متاح الحين. كلمنا واتساب ونربطه معك: ' + WA_LINK }];
+  }
+  document.getElementById('assist-input').disabled = !assistAvailable;
+  document.getElementById('assist-send').disabled = !assistAvailable;
+  assistRender();
+  if (assistAvailable) document.getElementById('assist-input').focus();
+}
+async function sendAssistant() {
+  const input = document.getElementById('assist-input');
+  const btn = document.getElementById('assist-send');
+  const text = input.value.trim();
+  if (!text || btn.disabled) return;
+  input.value = '';
+  assistHistory.push({ role: 'user', content: text });
+  assistRender();
+  btn.disabled = true; btn.textContent = '…';
+  try {
+    const r = await apiFetch('/api/assistant', { method: 'POST', body: JSON.stringify({ messages: assistHistory.slice(-12) }) });
+    const d = await r.json().catch(() => ({}));
+    assistHistory.push({ role: 'assistant', content: r.ok ? d.reply : (d.message || 'صار خطأ. كلمنا واتساب: ' + WA_LINK) });
+  } catch {
+    assistHistory.push({ role: 'assistant', content: 'ما قدرت أوصل للمساعد. كلمنا واتساب: ' + WA_LINK });
+  } finally {
+    btn.disabled = false; btn.textContent = 'إرسال';
+    assistRender();
+  }
+}
+
 function pickProvider(p) {
   const row = document.getElementById('mb-provider');
   row.dataset.value = p;
@@ -894,6 +940,7 @@ async function addSlot() {
   errEl.style.display = 'none';
 
   if (!label) { errEl.textContent = 'اسم الزبون مطلوب'; errEl.style.display = 'block'; return; }
+  if (!account_email || !account_password.trim()) { errEl.textContent = 'إيميل الحساب وكلمة مرور الحساب مطلوبة.'; errEl.style.display = 'block'; return; }
 
   const r = await apiFetch('/api/slots', {
     method: 'POST',
@@ -1130,7 +1177,7 @@ function decorateMailboxCards() {
           <div class="mb-gen-row">
             <div><label>كم رابط؟</label><input type="number" min="1" max="${sellerPlan === 'plan1' ? Math.max(1, 3 - mine.length) : 50}" value="${sellerPlan === 'plan1' ? Math.max(1, 3 - mine.length) : 5}" dir="ltr" data-f="count"></div>
             <div><label>إيميل الحساب (اللي يدخل فيه الزبون)</label><input type="email" dir="ltr" data-f="email" value="${escapeHtml(mbEmailOf(id))}"></div>
-            <div><label>باسورد الحساب</label><input type="text" dir="ltr" autocomplete="off" data-f="pass" placeholder="اختياري"></div>
+            <div><label>باسورد الحساب <span style="color:#f87171">*</span></label><input type="text" dir="ltr" autocomplete="off" data-f="pass" placeholder="مطلوب" required></div>
             <div><label>اسم (اختياري)</label><input type="text" data-f="label" placeholder="مثلاً: نتفليكس"></div>
           </div>
           <button class="mb-gen-go" data-action="mb-gen" data-id="${id}">ولّد الروابط</button>
@@ -1187,6 +1234,7 @@ async function generateLinks(btn, mailboxId) {
   const errEl = gen.querySelector('.mb-gen-err');
   errEl.style.display = 'none';
   let want = Math.max(1, Math.min(50, Math.floor(Number(v('count'))) || 1));
+  if (!v('email').trim() || !v('pass').trim()) { errEl.textContent = 'اكتب إيميل الحساب وباسورد الحساب.'; errEl.style.display = 'block'; return; }
   const body = { mailbox_id: mailboxId, label: v('label').trim() || 'رابط', account_email: v('email').trim(), account_password: v('pass') };
   btn.disabled = true; btn.textContent = 'جاري التوليد…';
   let made = 0, err = '';
