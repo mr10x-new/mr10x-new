@@ -390,7 +390,7 @@ async function loadMailboxes() {
               : `<span class="badge badge-green">✓ تيمب ميل مربوط</span>`)
         : `<span class="badge badge-muted">غير متصل</span>`;
     const connectBtn = isOwn
-      ? `<button class="btn-sm accent" data-action="own-messages" data-id="${mb.id}">الرسايل</button>`
+      ? `<button class="btn-sm accent" data-action="own-messages" data-id="${mb.id}">الرسايل والأكواد</button>`
       : isTotp
       ? `<button class="btn-sm danger" data-action="disconnect-totp" data-id="${mb.id}">قطع الاتصال</button>`
       : isTotpBox && !isConnected && !isMs && !isImap && !isTemp
@@ -693,8 +693,15 @@ function closeModal(id) { document.getElementById(id).classList.remove('open'); 
 let ownMailCfg = null;
 async function loadOwnMailConfig() {
   try { const r = await apiFetch('/api/ownmail/config'); ownMailCfg = r.ok ? await r.json() : null; } catch { ownMailCfg = null; }
-  const b = document.getElementById('prov-ownmail');
-  if (b) b.style.display = ownMailCfg && ownMailCfg.available ? '' : 'none';
+  updateOwnAvailability();
+}
+function updateOwnAvailability() {
+  const p = document.getElementById('mb-provider').dataset.value;
+  const ready = !!(ownMailCfg && ownMailCfg.available);
+  const soon = document.getElementById('mb-own-soon');
+  if (soon) soon.style.display = p === 'ownmail' && !ready ? 'block' : 'none';
+  const btn = document.getElementById('mb-add-btn');
+  if (btn) btn.disabled = p === 'ownmail' && !ready;
 }
 async function openOwnMessages(mailboxId, justCreated) {
   const mb = mailboxCache.find(m => m.id === mailboxId) || {};
@@ -728,6 +735,10 @@ function pickProvider(p) {
   if (ohint) ohint.style.display = p === 'ownmail' ? 'block' : 'none';
   const ef = document.getElementById('mb-email-field');
   if (ef) ef.style.display = p === 'ownmail' ? 'none' : '';
+  for (const id of ['mb-warn', 'mb-general-hint']) { const el = document.getElementById(id); if (el) el.style.display = p === 'ownmail' || p === 'totp' ? 'none' : ''; }
+  const addBtn = document.getElementById('mb-add-btn');
+  if (addBtn) addBtn.textContent = p === 'ownmail' ? 'توليد الإيميل ✨' : 'إضافة الصندوق';
+  updateOwnAvailability();
   const ahint = document.getElementById('mb-totp-hint');
   if (ahint) ahint.style.display = p === 'totp' ? 'block' : 'none';
 }
