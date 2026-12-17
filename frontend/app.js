@@ -703,23 +703,43 @@ function updateOwnAvailability() {
   const btn = document.getElementById('mb-add-btn');
   if (btn) btn.disabled = p === 'ownmail' && !ready;
 }
-async function openOwnMessages(mailboxId, justCreated) {
-  const mb = mailboxCache.find(m => m.id === mailboxId) || {};
-  document.getElementById('own-email').textContent = mb.email || '';
-  document.getElementById('own-title').textContent = justCreated ? 'إيميلك الجديد جاهز ✓' : 'إيميل Mr10x';
-  document.getElementById('own-copy').onclick = () => navigator.clipboard.writeText(mb.email || '').then(() => toast('تم نسخ الإيميل ✓'));
+let ownTimer = null;
+async function renderOwnMessages(mailboxId) {
   const box = document.getElementById('own-messages');
-  box.innerHTML = '<div class="modal-hint">جاري التحميل…</div>';
-  openModal('own-modal');
-  const r = await apiFetch('/api/mailboxes/' + mailboxId + '/messages');
-  const list = r.ok ? await r.json() : [];
+  const r = await apiFetch('/api/mailboxes/' + mailboxId + '/messages').catch(() => null);
+  if (!r || !r.ok) return;
+  const list = await r.json();
   const linkify = t => escapeHtml(t).replace(/https?:\/\/[^\s<>"']+/g, u => `<a href="${u}" target="_blank" rel="noopener noreferrer nofollow" style="color:var(--accent);word-break:break-all">${u}</a>`);
+  const codeOf = m => ((`${m.subject || ''} ${m.body || ''}`).match(/\b\d{4,8}\b/) || [])[0];
   box.innerHTML = list.length ? list.map(m => `
-    <div class="imap-step">
-      <div style="font-weight:700;margin-bottom:4px">${escapeHtml(m.subject || '(بدون عنوان)')}</div>
-      <div class="modal-hint" dir="ltr" style="margin-bottom:8px">${escapeHtml(m.from_addr || '')} · ${new Date(m.received_at * 1000).toLocaleString('ar-SA')}</div>
-      <div style="white-space:pre-wrap;font-size:13px;max-height:220px;overflow:auto">${linkify((m.body || '').slice(0, 4000))}</div>
-    </div>`).join('') : '<div class="modal-hint">ما وصل شي للحين. الرسايل تبقى 3 أيام.</div>';
+    <div class="imap-step" style="margin-bottom:8px">
+      <div style="font-weight:700;margin-bottom:2px">${escapeHtml(m.subject || '(بدون عنوان)')}</div>
+      ${codeOf(m) ? `<div class="own-code">${escapeHtml(codeOf(m))}</div>` : ''}
+      <div class="modal-hint" dir="ltr" style="margin-bottom:6px">${escapeHtml(m.from_addr || '')} · ${new Date(m.received_at * 1000).toLocaleString('ar-SA')}</div>
+      <details><summary class="modal-hint" style="cursor:pointer">عرض الرسالة كاملة</summary>
+      <div style="white-space:pre-wrap;font-size:13px;max-height:220px;overflow:auto;margin-top:6px">${linkify((m.body || '').slice(0, 4000))}</div></details>
+    </div>`).join('') : '<div class="modal-hint">ما وصل شي للحين… أول ما يوصل كود يطلع هنا. الرسايل تبقى 3 أيام.</div>';
+}
+async function openOwnMessages(mailboxId, justCreated, emailHint) {
+  if (!mailboxCache.find(m => m.id === mailboxId)) await loadMailboxes();
+  const mb = mailboxCache.find(m => m.id === mailboxId) || {};
+  const email = mb.email || emailHint || '';
+  document.getElementById('own-email').textContent = email;
+  document.getElementById('own-gen-email').value = email;
+  document.getElementById('own-title').textContent = justCreated ? 'إيميلك الجديد جاهز ✓' : 'إيميل Mr10x';
+  document.getElementById('own-copy').onclick = () => navigator.clipboard.writeText(email).then(() => toast('تم نسخ الإيميل ✓'));
+  const gen = document.getElementById('own-gen');
+  gen.querySelector('.mb-gen-err').style.display = 'none';
+  const btn = document.getElementById('own-gen-btn');
+  btn.onclick = async () => { await generateLinks(btn, mailboxId); if (gen.querySelector('.mb-gen-err').style.display !== 'block') { closeModal('own-modal'); } };
+  document.getElementById('own-messages').innerHTML = '<div class="modal-hint">جاري التحميل…</div>';
+  openModal('own-modal');
+  await renderOwnMessages(mailboxId);
+  clearInterval(ownTimer);
+  ownTimer = setInterval(() => {
+    if (!document.getElementById('own-modal').classList.contains('open')) { clearInterval(ownTimer); return; }
+    renderOwnMessages(mailboxId);
+  }, 5000);
 }
 
 // «مساعد الربط» — Claude يعلّم المتجر يربط إيميله خطوة بخطوة، وإذا ما انحلت يوجهه للواتساب
@@ -881,7 +901,7 @@ async function addMailbox() {
     if (provider === 'ownmail') {
       closeModal('add-mailbox-modal');
       await loadMailboxes();
-      openOwnMessages(data.id, true);
+      openOwnMessages(data.id, true, data.email);
       return;
     }
     okEl.style.display = 'block';

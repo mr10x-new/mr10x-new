@@ -850,6 +850,10 @@ body {
 
 .prov-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .prov-btn { flex: 1 1 30%; min-width: 0; background: var(--bg); border: 1.5px solid var(--border); color: var(--muted); border-radius: 10px; padding: 11px 8px; font-family: inherit; font-weight: 700; font-size: 14px; cursor: pointer; }
+.own-step { border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 10px; background: var(--bg); }
+.own-step-h { font-weight: 700; color: var(--text); font-size: 14px; margin-bottom: 4px; }
+.own-n { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #000; align-items: center; justify-content: center; font-size: 13px; margin-left: 6px; }
+.own-code { display: inline-block; font-size: 22px; font-weight: 800; letter-spacing: 3px; color: var(--accent); direction: ltr; margin: 4px 0; }
 .assist-open { display: block; width: 100%; margin-top: 12px; background: var(--accent-dim); border: 1px dashed var(--accent); color: var(--accent); border-radius: 10px; padding: 10px; font-family: inherit; font-weight: 700; font-size: 13px; cursor: pointer; }
 .assist-msg { border-radius: 12px; padding: 9px 12px; margin-bottom: 8px; font-size: 13px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
 .assist-msg.me { background: var(--accent-dim); color: var(--text); margin-right: 30px; }
@@ -1347,10 +1351,30 @@ body {
       <button class="modal-close" onclick="closeModal('own-modal')">✕</button>
     </div>
     <div class="modal-body imap-body">
-      <div class="imap-time" dir="ltr" id="own-email" style="word-break:break-all"></div>
-      <button class="btn-primary" id="own-copy" style="margin-bottom:12px">نسخ الإيميل</button>
-      <div class="modal-hint" id="own-intro">سوّ فيه حسابك في ChatGPT أو Claude أو أي اشتراك. الإيميل مربوط تلقائياً: الأكواد تروح للزبون في رابطه دايماً، وكل الرسايل والأكواد تطلع لك هنا.</div>
-      <div id="own-messages" style="margin-top:12px"></div>
+      <div class="own-step">
+        <div class="own-step-h"><span class="own-n">١</span> انسخ إيميلك</div>
+        <div class="imap-time" dir="ltr" id="own-email" style="word-break:break-all;margin:8px 0"></div>
+        <button class="btn-primary" id="own-copy">نسخ الإيميل</button>
+      </div>
+      <div class="own-step">
+        <div class="own-step-h"><span class="own-n">٢</span> سوّ حسابك في البرنامج بهالإيميل</div>
+        <div class="modal-hint">روح لـ <b dir="ltr">ChatGPT</b> أو <b dir="ltr">Claude</b> أو أي اشتراك، وسجّل بهالإيميل واختر كلمة سر. <b style="color:var(--accent)">كود التفعيل يطلع لك تحت ⬇</b></div>
+      </div>
+      <div class="own-step mb-gen" id="own-gen">
+        <div class="own-step-h"><span class="own-n">٣</span> حط باسورد البرنامج وولّد الروابط</div>
+        <input type="hidden" data-f="email" id="own-gen-email">
+        <div class="modal-field" style="margin-top:8px"><label>اسم البرنامج</label><input type="text" data-f="label" placeholder="مثلاً: ChatGPT"></div>
+        <div class="modal-field"><label>باسورد البرنامج <span style="color:#f87171">*</span></label><input type="text" dir="ltr" autocomplete="off" data-f="pass" placeholder="كلمة سر حساب ChatGPT مثلاً"></div>
+        <div class="modal-field"><label>كم رابط؟</label><input type="number" min="1" max="50" value="5" dir="ltr" data-f="count"></div>
+        <button class="btn-primary" id="own-gen-btn">ولّد الروابط</button>
+        <div class="modal-err mb-gen-err"></div>
+        <div class="modal-hint" style="margin-top:6px">الروابط تطلع في بطاقة الصندوق، انسخها ووزّعها على زبايتك.</div>
+      </div>
+      <div class="own-step">
+        <div class="own-step-h">📩 الأكواد والرسايل <span class="modal-hint" style="font-weight:400">(تتحدّث تلقائياً)</span></div>
+        <div class="modal-hint">يا راعي المتجر، أي كود يوصل لهالإيميل يطلع لك هنا، عشان تفعّل حسابك في البرنامج. وبعد ما توزّع الروابط، الأكواد تروح للزبون تلقائياً.</div>
+        <div id="own-messages" style="margin-top:10px"></div>
+      </div>
       <button type="button" class="assist-open" onclick="openAssistant()">🤖 ما عرفت تربط إيميلك؟ خلّ المساعد يعلمك خطوة بخطوة</button>
       <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
     </div>
