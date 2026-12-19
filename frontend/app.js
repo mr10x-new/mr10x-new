@@ -435,6 +435,20 @@ async function loadMailboxes() {
   decorateMailboxCards();
 }
 
+// النسخ: داخل إطار سلة ما فيه إذن clipboard-write، فننسخ بالطريقة القديمة وقت الضغطة نفسها
+function copyFallback(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch {}
+  ta.remove(); return ok;
+}
+function copyText(text, msg) {
+  const done = () => toast(msg || 'تم النسخ ✓');
+  const fail = () => toast('ما قدرت أنسخ تلقائي — حدّد النص وانسخه بيدك', 5000);
+  if (EMBED || !navigator.clipboard) { copyFallback(text) ? done() : fail(); return; }
+  navigator.clipboard.writeText(text).then(done, () => { copyFallback(text) ? done() : fail(); });
+}
 // داخل سلة: قوقل ومايكروسوفت ما يفتحون داخل إطار، فنفتح الموافقة في نافذة جديدة (تنفتح قبل الطلب عشان ما تنحجب)
 function oauthWindow() { try { return EMBED ? window.open('about:blank', '_blank') : null; } catch { return null; } }
 function oauthGo(url, w) {
@@ -701,7 +715,7 @@ async function loadSlots() {
 }
 
 function copyLink(url) {
-  navigator.clipboard.writeText(url).then(() => toast('تم نسخ الرابط ✓'));
+  copyText(url, 'تم نسخ الرابط ✓');
 }
 
 function openModal(id) { document.getElementById(id).classList.add('open'); }
@@ -798,7 +812,7 @@ async function openOwnMessages(mailboxId, justCreated, emailHint) {
   document.getElementById('own-email').textContent = email;
   document.getElementById('own-gen-email').value = email;
   document.getElementById('own-title').textContent = justCreated ? 'إيميلك الجديد جاهز ✓' : 'إيميل Mr10x';
-  document.getElementById('own-copy').onclick = () => navigator.clipboard.writeText(email).then(() => toast('تم نسخ الإيميل ✓'));
+  document.getElementById('own-copy').onclick = () => copyText(email, 'تم نسخ الإيميل ✓');
   const gen = document.getElementById('own-gen');
   gen.querySelector('.mb-gen-err').style.display = 'none';
   const btn = document.getElementById('own-gen-btn');
@@ -1004,7 +1018,7 @@ async function deleteMailbox(id) {
 }
 
 function copyWebhook(url) {
-  navigator.clipboard.writeText(url).then(() => toast('تم نسخ رابط الـ Webhook ✓'));
+  copyText(url, 'تم نسخ رابط الـ Webhook ✓');
 }
 
 function autoFillSlotEmail() {
@@ -1305,7 +1319,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const lid = card ? card.dataset.list : '';
       const urls = slotsCache.filter(sl => (lid ? sl.list_id === lid : (!sl.list_id || !listsCache.some(l => l.id === sl.list_id))) && (sl.mailbox_email || '—') === email && !sl.used_at).map(slotUrlOf);
       if (!urls.length) { toast('ما فيه روابط جديدة'); return; }
-      navigator.clipboard.writeText(urls.join('\n')).then(() => toast(`تم نسخ ${urls.length} رابط ✓`));
+      copyText(urls.join('\n'), `تم نسخ ${urls.length} رابط ✓`);
     }
   });
 });
@@ -1376,7 +1390,7 @@ document.addEventListener('DOMContentLoaded', () => {
     else if (action === 'mb-copy-fresh') {
       const urls = slotsCache.filter(sl => sl.mailbox_id === id && !sl.used_at).map(slotUrlOf);
       if (!urls.length) { toast('ما فيه روابط جديدة'); return; }
-      navigator.clipboard.writeText(urls.join('\n')).then(() => toast(`تم نسخ ${urls.length} رابط ✓`));
+      copyText(urls.join('\n'), `تم نسخ ${urls.length} رابط ✓`);
       return;
     }
     decorateMailboxCards();
