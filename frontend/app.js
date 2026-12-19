@@ -703,6 +703,47 @@ function updateOwnAvailability() {
   const btn = document.getElementById('mb-add-btn');
   if (btn) btn.disabled = p === 'ownmail' && !ready;
 }
+// ربط سلة
+async function loadSalla() {
+  const r = await apiFetch('/api/salla/status'); if (!r.ok) return;
+  const d = await r.json();
+  const st = document.getElementById('salla-store-state');
+  st.innerHTML = d.stores.length
+    ? d.stores.map(x => `<span class="badge badge-green">✓ متجر سلة رقم ${escapeHtml(x.merchant_id)} مربوط</span>`).join(' ')
+    : (d.available ? 'ما فيه متجر مربوط للحين. ثبّت التطبيق، ثم سوّ الخطوة ٢.' : 'التطبيق قيد المراجعة عند سلة — قريباً.');
+  const mb = document.getElementById('salla-mb');
+  mb.innerHTML = mailboxCache.map(m => `<option value="${m.id}">${escapeHtml(m.label || m.email)} — ${escapeHtml(m.email)}</option>`).join('');
+  mb.onchange = () => { const m = mailboxCache.find(x => x.id === mb.value); if (m) document.getElementById('salla-acc').value = m.email; };
+  if (!document.getElementById('salla-acc').value) mb.onchange();
+  const nameOf = id => { const m = mailboxCache.find(x => x.id === id); return m ? m.email : '—'; };
+  document.getElementById('salla-products').innerHTML = d.products.map(p => `
+    <div class="lk"><div class="lk-url">${escapeHtml(p.label || 'منتج')} · <span dir="ltr">#${escapeHtml(p.salla_product_id)}</span> ← <span dir="ltr">${escapeHtml(nameOf(p.mailbox_id))}</span></div>
+    <button class="btn-sm danger" onclick="sallaDelProduct('${p.id}')">حذف</button></div>`).join('');
+}
+async function openSalla() { openModal('salla-modal'); if (!mailboxCache.length) await loadMailboxes(); loadSalla(); }
+async function sallaCode() {
+  const r = await apiFetch('/api/salla/connect-code', { method: 'POST' });
+  const d = await r.json().catch(() => ({}));
+  const el = document.getElementById('salla-code');
+  el.style.display = 'inline-block';
+  el.textContent = r.ok ? d.code : 'حاول بعد شوي';
+  if (r.ok) navigator.clipboard.writeText(d.code).then(() => toast('تم نسخ كود الربط ✓')).catch(() => {});
+}
+async function sallaAddProduct() {
+  const v = id => document.getElementById(id).value;
+  const err = document.getElementById('salla-err'); err.style.display = 'none';
+  const r = await apiFetch('/api/salla/products', { method: 'POST', body: JSON.stringify({
+    salla_product_id: v('salla-pid').trim(), mailbox_id: v('salla-mb'), label: v('salla-label').trim(),
+    account_email: v('salla-acc').trim(), account_password: v('salla-pass') }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { err.textContent = d.message || 'تعذّر الربط. تأكد من البيانات.'; err.style.display = 'block'; return; }
+  document.getElementById('salla-pid').value = ''; document.getElementById('salla-pass').value = '';
+  toast('تم ربط المنتج ✓'); loadSalla();
+}
+async function sallaDelProduct(id) {
+  await apiFetch('/api/salla/products/' + id, { method: 'DELETE' }); loadSalla();
+}
+
 let ownTimer = null;
 async function renderOwnMessages(mailboxId) {
   const box = document.getElementById('own-messages');

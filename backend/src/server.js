@@ -14,6 +14,7 @@ import { extractCode } from './extract.js';
 import { storeCodeForMailbox, purgeExpiredCodes } from './codes.js';
 import { parseTotpInput, packTotp, storeCurrentTotp } from './totp.js';
 import { assistantReady, askAssistant, WHATSAPP } from './assistant.js';
+import { initSallaSchema, sallaReady, verifySallaSignature, newConnectCode, handleSallaEvent } from './salla.js';
 import { ownMailDomain, ownMailReady, isOwnMailAddress, newOwnMailAddress, inboundAuthorized, deliverOwnMail, purgeOwnMail } from './ownmail.js';
 import {
   gmailEnabled, makeOAuthState, parseOAuthState,
@@ -62,6 +63,8 @@ if (CORS_ORIGIN) {
 }
 // «إيميل Mr10x»: the Cloudflare worker sends the raw message (it truncates to 120 KB)
 app.use('/api/ownmail/inbound', express.text({ type: '*/*', limit: '128kb' }));
+// سلة: نحتاج الجسم الخام للتحقق من التوقيع
+app.use('/api/salla/webhook', express.raw({ type: '*/*', limit: '256kb' }));
 // F-02: cap request body at 64 KB to prevent DoS via large payloads
 app.use(express.json({ limit: '64kb' }));
 // للـ webhook: قبول plain-text و form-encoded أيضاً
@@ -1398,42 +1401,37 @@ app.get('/api/slots', authMiddleware, (req, res) => {
   res.json(rows);
 });
 
-app.post('/api/slots', authMiddleware, (req, res) => {
-  const b = req.body || {};
-  const mailbox_id = str(b.mailbox_id, 64), label = str(b.label, 100), account_email = str(b.account_email, 254), account_password = str(b.account_password, 256);
-  const count = Number.isFinite(Number(b.count)) ? Number(b.count) : 1;
-  const list_id = str(b.list_id, 64) || null;
-  if (list_id && !db.prepare('SELECT id FROM lists WHERE id = ? AND seller_id = ?').get(list_id, req.seller.id))
-    return res.status(404).json({ error: 'List not found' });
-  if (!mailbox_id || !label) return res.status(400).json({ error: 'mailbox_id and label required' });
-  const mailbox = db.prepare('SELECT id FROM mailboxes WHERE id = ? AND seller_id = ?').get(mailbox_id, req.seller.id);
-  if (!mailbox) return res.status(404).json({ error: 'Mailbox not found' });
+// Shared by the dashboard and the Salla app: create up to 10 links in a mailbox the seller owns,
+// within the plan / trial limits. Returns { created } or { status, body } on refusal.
+function createSlotsFor(sellerRow, { mailbox_id, label, account_email = '', account_password = '', count = 1, list_id = null }) {
+  const mailbox = db.prepare('SELECT id FROM mailboxes WHERE id = ? AND seller_id = ?').get(mailbox_id, sellerRow.id);
+  if (!mailbox) return { status: 404, body: { error: 'Mailbox not found' } };
 
   // Free-trial limits: 7 days OR 50 links, whichever comes first — only when no active paid subscription
   const nowSec = Math.floor(Date.now() / 1000);
-  const onPaidSub = req.seller.subscription_expires_at && req.seller.subscription_expires_at > nowSec;
+  const onPaidSub = sellerRow.subscription_expires_at && sellerRow.subscription_expires_at > nowSec;
   // M-02: `count` is clamped to 1..10 and then to whatever the plan / trial still allows
   // (N-08: max 10 per request to limit DoS potential)
-  let n = Math.max(1, Math.min(Math.floor(count) || 1, 10));
+  let n = Math.max(1, Math.min(Math.floor(Number(count)) || 1, 10));
   const TRIAL_LINK_LIMIT = 50;
   if (!onPaidSub) {
-    const createdAt = req.seller.created_at || nowSec;
+    const createdAt = sellerRow.created_at || nowSec;
     if (nowSec > createdAt + 7 * 86400)
-      return res.status(403).json({ error: 'trial_expired', message: 'انتهت تجربتك المجانية (7 أيام). اشترك للمتابعة.' });
-    const trialUsed = req.seller.trial_links_created || 0;
+      return { status: 403, body: { error: 'trial_expired', message: 'انتهت تجربتك المجانية (7 أيام). اشترك للمتابعة.' } };
+    const trialUsed = sellerRow.trial_links_created || 0;
     if (trialUsed >= TRIAL_LINK_LIMIT)
-      return res.status(403).json({ error: 'trial_limit', message: 'وصلت حد التجربة المجانية (50 رابط). اشترك للمتابعة.' });
+      return { status: 403, body: { error: 'trial_limit', message: 'وصلت حد التجربة المجانية (50 رابط). اشترك للمتابعة.' } };
     n = Math.min(n, TRIAL_LINK_LIMIT - trialUsed);
   }
 
-  const seller = db.prepare('SELECT plan_type FROM sellers WHERE id = ?').get(req.seller.id);
+  const seller = db.prepare('SELECT plan_type FROM sellers WHERE id = ?').get(sellerRow.id);
   const planType = seller?.plan_type || 'plan2';
   // Plan 1 (30 SAR): at most PLAN1_LINKS_PER_MAILBOX links in each mailbox; deleting a link frees its place
   if (planType === 'plan1') {
-    const inMailbox = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ? AND mailbox_id = ?').get(req.seller.id, mailbox_id).n;
+    const inMailbox = db.prepare('SELECT COUNT(*) as n FROM slots WHERE seller_id = ? AND mailbox_id = ?').get(sellerRow.id, mailbox_id).n;
     const left = PLAN1_LINKS_PER_MAILBOX - inMailbox;
     if (left <= 0)
-      return res.status(403).json({ error: 'plan_limit', message: `باقتك الأساسية تسمح بـ ${PLAN1_LINKS_PER_MAILBOX} روابط في الصندوق. احذف رابط أو رقِّ باقتك.` });
+      return { status: 403, body: { error: 'plan_limit', message: `باقتك الأساسية تسمح بـ ${PLAN1_LINKS_PER_MAILBOX} روابط في الصندوق. احذف رابط أو رقِّ باقتك.` } };
     n = Math.min(n, left);
   }
 
@@ -1444,11 +1442,81 @@ app.post('/api/slots', authMiddleware, (req, res) => {
     const id = randomUUID();
     const token = randomBytes(16).toString('hex'); // F-02: cryptographically secure slot token
     db.prepare('INSERT INTO slots (id, seller_id, mailbox_id, label, token, account_email, account_password, account_password_encrypted, list_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, req.seller.id, mailbox_id, label, token, account_email, encryptedAccountPassword, encryptedAccountPassword ? 1 : 0, list_id);
+      .run(id, sellerRow.id, mailbox_id, label, token, account_email, encryptedAccountPassword, encryptedAccountPassword ? 1 : 0, list_id);
     created.push({ id, token, label, account_email, list_id });
   }
-  if (!onPaidSub) db.prepare('UPDATE sellers SET trial_links_created = trial_links_created + ? WHERE id = ?').run(created.length, req.seller.id);
-  res.json(created);
+  if (!onPaidSub) db.prepare('UPDATE sellers SET trial_links_created = trial_links_created + ? WHERE id = ?').run(created.length, sellerRow.id);
+  return { created };
+}
+
+app.post('/api/slots', authMiddleware, (req, res) => {
+  const b = req.body || {};
+  const mailbox_id = str(b.mailbox_id, 64), label = str(b.label, 100), account_email = str(b.account_email, 254), account_password = str(b.account_password, 256);
+  const count = Number.isFinite(Number(b.count)) ? Number(b.count) : 1;
+  const list_id = str(b.list_id, 64) || null;
+  if (list_id && !db.prepare('SELECT id FROM lists WHERE id = ? AND seller_id = ?').get(list_id, req.seller.id))
+    return res.status(404).json({ error: 'List not found' });
+  if (!mailbox_id || !label) return res.status(400).json({ error: 'mailbox_id and label required' });
+  const r = createSlotsFor(req.seller, { mailbox_id, label, account_email, account_password, count, list_id });
+  if (r.status) return res.status(r.status).json(r.body);
+  res.json(r.created);
+});
+
+// ── سلة ──────────────────────────────────────────────────────────────────────
+initSallaSchema(db);
+const SALLA_BASE_URL = process.env.BASE_URL || 'https://mr10x.co';
+
+app.post('/api/salla/webhook', async (req, res) => {
+  if (!rateLimit('salla-webhook', 1200, 60_000)) return res.status(429).json({ error: 'Too many requests' });
+  if (!sallaReady() || !verifySallaSignature(req.body, req.headers['x-salla-signature'])) return res.status(401).json({ error: 'unauthorized' });
+  let payload;
+  try { payload = JSON.parse(req.body.toString('utf8')); } catch { return res.status(400).json({ error: 'bad_json' }); }
+  try {
+    const r = await handleSallaEvent(db, payload, {
+      baseUrl: SALLA_BASE_URL, sendEmail,
+      createSlots: (sellerId, opts) => {
+        const seller = db.prepare('SELECT * FROM sellers WHERE id = ?').get(sellerId);
+        if (!seller || seller.status !== 'active') return { created: [] };
+        const r2 = createSlotsFor(seller, opts);
+        return r2.created ? r2 : { created: [] };
+      },
+    });
+    res.json({ ok: true, action: r.action });
+  } catch (e) {
+    console.error('[salla]', e.message);
+    res.status(500).json({ error: 'failed' });
+  }
+});
+
+app.get('/api/salla/status', authMiddleware, (req, res) => {
+  const stores = db.prepare("SELECT merchant_id, store_name, status FROM salla_stores WHERE seller_id = ?").all(req.seller.id);
+  const products = db.prepare('SELECT id, salla_product_id, mailbox_id, label, account_email FROM salla_products WHERE seller_id = ?').all(req.seller.id);
+  res.json({ available: sallaReady(), stores, products });
+});
+
+app.post('/api/salla/connect-code', authMiddleware, (req, res) => {
+  if (!rateLimit(`salla-code:${req.seller.id}`, 10, 60 * 60_000)) return res.status(429).json({ error: 'rate_limited' });
+  res.json(newConnectCode(db, req.seller.id));
+});
+
+app.post('/api/salla/products', authMiddleware, (req, res) => {
+  const b = req.body || {};
+  const salla_product_id = str(b.salla_product_id, 32).trim(), mailbox_id = str(b.mailbox_id, 64);
+  if (!/^\d{1,20}$/.test(salla_product_id)) return res.status(400).json({ error: 'bad_product', message: 'رقم المنتج في سلة لازم يكون أرقام بس.' });
+  if (!db.prepare('SELECT id FROM mailboxes WHERE id = ? AND seller_id = ?').get(mailbox_id, req.seller.id)) return res.status(404).json({ error: 'Mailbox not found' });
+  const pass = str(b.account_password, 256);
+  if (!str(b.account_email, 254).trim() || !pass.trim()) return res.status(400).json({ error: 'missing', message: 'اكتب إيميل الحساب وباسورده.' });
+  const id = randomUUID();
+  db.prepare(`INSERT INTO salla_products (id, seller_id, salla_product_id, mailbox_id, label, account_email, account_password) VALUES (?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(seller_id, salla_product_id) DO UPDATE SET mailbox_id = excluded.mailbox_id, label = excluded.label,
+              account_email = excluded.account_email, account_password = excluded.account_password`)
+    .run(id, req.seller.id, salla_product_id, mailbox_id, str(b.label, 100), str(b.account_email, 254).trim(), encryptPassword(pass));
+  res.json({ ok: true });
+});
+
+app.delete('/api/salla/products/:id', authMiddleware, (req, res) => {
+  const r = db.prepare('DELETE FROM salla_products WHERE id = ? AND seller_id = ?').run(req.params.id, req.seller.id);
+  res.json({ ok: true, changed: r.changes });
 });
 
 app.patch('/api/slots/:id', authMiddleware, (req, res) => {
