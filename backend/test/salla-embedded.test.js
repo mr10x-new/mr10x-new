@@ -215,3 +215,61 @@ test('with SALLA_PROXY_URL, every Salla call goes through the relay (and a bad v
     }
   } finally { delete process.env.SALLA_PROXY_URL; }
 });
+
+test('several accounts per product: each takes up to its capacity, then the next one takes over', async () => {
+  await hook({ event: 'app.store.authorize', merchant: 880080, data: { access_token: 'tok-880080', refresh_token: 'ref', expires: 9999999999 } });
+  tokens.set('em_tok_store_i', { merchant_id: 880080, user_id: 8, exp: future() });
+  const t = (await login('em_tok_store_i')).json.token;
+  const mbA = (await api('POST', '/api/mailboxes', { token: t, body: { email: 'gptA880080@gmail.com', provider: 'gmail' } })).json.id;
+  const mbB = (await api('POST', '/api/mailboxes', { token: t, body: { email: 'gptB880080@gmail.com', provider: 'gmail' } })).json.id;
+  const add = (mailbox_id, account_email, capacity) => api('POST', '/api/salla/products', { token: t, body: {
+    salla_product_id: '6660001', mailbox_id, label: 'ChatGPT', account_email, account_password: 'pw', capacity } });
+  assert.equal((await add(mbA, 'gptA880080@gmail.com', 2)).status, 200);
+  assert.equal((await add(mbB, 'gptB880080@gmail.com', 0)).status, 200);
+
+  const order = (id, qty) => hook({ event: 'order.created', merchant: 880080, data: { id, reference_id: id, status: { slug: 'under_review' },
+    customer: { email: 'b@example.com' }, items: [{ id: id * 10, product: { id: 6660001 }, quantity: qty }] } });
+  assert.equal((await order(5100, 1)).json.action, 'delivered');  // A: 1/2
+  assert.equal((await order(5101, 3)).json.action, 'delivered');  // A: 2/2, then B: 2
+  const slots = db.prepare("SELECT account_email FROM slots WHERE label LIKE 'ChatGPT — طلب 510%' ORDER BY rowid").all().map(r => r.account_email);
+  assert.deepEqual(slots, ['gptA880080@gmail.com', 'gptA880080@gmail.com', 'gptB880080@gmail.com', 'gptB880080@gmail.com']);
+
+  const st = (await api('GET', '/api/salla/status', { token: t })).json.products;
+  assert.deepEqual(st.map(p => [p.account_email, p.used, p.capacity]), [['gptA880080@gmail.com', 2, 2], ['gptB880080@gmail.com', 2, 0]]);
+  assert.ok(!JSON.stringify(st).includes('pw'));
+});
+
+test('when every account of a product is full: no link, the merchant is told in the order history', async () => {
+  await hook({ event: 'app.store.authorize', merchant: 880090, data: { access_token: 'tok-880090', refresh_token: 'ref', expires: 9999999999 } });
+  tokens.set('em_tok_store_j', { merchant_id: 880090, user_id: 9, exp: future() });
+  const t = (await login('em_tok_store_j')).json.token;
+  const mb = (await api('POST', '/api/mailboxes', { token: t, body: { email: 'full880090@gmail.com', provider: 'gmail' } })).json.id;
+  await api('POST', '/api/salla/products', { token: t, body: { salla_product_id: '7770009', mailbox_id: mb, label: 'Netflix', account_email: 'full880090@gmail.com', account_password: 'pw', capacity: 1 } });
+  const order = (id, qty) => hook({ event: 'order.created', merchant: 880090, data: { id, reference_id: id, status: { slug: 'completed' },
+    customer: { email: 'b@example.com' }, items: [{ id: id * 10, product: { id: 7770009 }, quantity: qty }] } });
+
+  calls.length = 0;
+  const partly = await order(5200, 2);                          // 1 fits, 1 does not
+  assert.equal(partly.json.action, 'delivered');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM slots WHERE label LIKE 'Netflix — طلب 5200'").get().n, 1);
+  const n1 = JSON.parse(calls.find(c => c.url.endsWith('/orders/5200/histories')).body).note;
+  assert.match(n1, /Netflix: 1 بدون رابط/);
+
+  calls.length = 0;
+  const none = await order(5201, 1);
+  assert.equal(none.json.action, 'accounts_full');
+  assert.equal(calls.filter(c => /\/digital$/.test(c.url)).length, 0);
+  assert.match(JSON.parse(calls.find(c => c.url.endsWith('/orders/5201/histories')).body).note, /امتلأت/);
+});
+
+test('mappings saved before accounts existed carry over as an unlimited account', async () => {
+  const { initSallaSchema } = await import('../src/salla.js');
+  db.prepare(`INSERT INTO salla_products (id, seller_id, salla_product_id, mailbox_id, label, account_email, account_password)
+              VALUES ('legacy-map-1', 'seller-x', '8880001', 'mb-x', 'Old', 'old@x.co', 'enc')`).run();
+  initSallaSchema(db);
+  initSallaSchema(db); // idempotent
+  const rows = db.prepare("SELECT * FROM salla_accounts WHERE id = 'legacy-map-1'").all();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].capacity, 0);
+  assert.equal(rows[0].account_email, 'old@x.co');
+});

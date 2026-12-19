@@ -1520,7 +1520,8 @@ app.get('/api/salla/catalog', authMiddleware, async (req, res) => {
 
 app.get('/api/salla/status', authMiddleware, (req, res) => {
   const stores = db.prepare("SELECT merchant_id, store_name, status FROM salla_stores WHERE seller_id = ?").all(req.seller.id);
-  const products = db.prepare('SELECT id, salla_product_id, mailbox_id, label, account_email FROM salla_products WHERE seller_id = ?').all(req.seller.id);
+  const products = db.prepare(`SELECT id, salla_product_id, mailbox_id, label, account_email, capacity, used, position
+    FROM salla_accounts WHERE seller_id = ? ORDER BY salla_product_id, position, created_at`).all(req.seller.id);
   res.json({ available: sallaReady(), stores, products });
 });
 
@@ -1536,16 +1537,20 @@ app.post('/api/salla/products', authMiddleware, (req, res) => {
   if (!db.prepare('SELECT id FROM mailboxes WHERE id = ? AND seller_id = ?').get(mailbox_id, req.seller.id)) return res.status(404).json({ error: 'Mailbox not found' });
   const pass = str(b.account_password, 256);
   if (!str(b.account_email, 254).trim() || !pass.trim()) return res.status(400).json({ error: 'missing', message: 'اكتب إيميل الحساب وباسورده.' });
-  const id = randomUUID();
-  db.prepare(`INSERT INTO salla_products (id, seller_id, salla_product_id, mailbox_id, label, account_email, account_password) VALUES (?, ?, ?, ?, ?, ?, ?)
-              ON CONFLICT(seller_id, salla_product_id) DO UPDATE SET mailbox_id = excluded.mailbox_id, label = excluded.label,
-              account_email = excluded.account_email, account_password = excluded.account_password`)
-    .run(id, req.seller.id, salla_product_id, mailbox_id, str(b.label, 100), str(b.account_email, 254).trim(), encryptPassword(pass));
+  const capacity = Math.max(0, Math.min(100000, Math.floor(Number(b.capacity) || 0)));
+  // A new account goes after the product's existing ones: it takes over when they are full.
+  const position = (db.prepare('SELECT MAX(position) p FROM salla_accounts WHERE seller_id = ? AND salla_product_id = ?').get(req.seller.id, salla_product_id).p ?? -1) + 1;
+  const count = db.prepare('SELECT COUNT(*) n FROM salla_accounts WHERE seller_id = ? AND salla_product_id = ?').get(req.seller.id, salla_product_id).n;
+  if (count >= 50) return res.status(400).json({ error: 'too_many', message: 'وصلت 50 حساب لهذا المنتج.' });
+  db.prepare(`INSERT INTO salla_accounts (id, seller_id, salla_product_id, mailbox_id, label, account_email, account_password, capacity, position)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(randomUUID(), req.seller.id, salla_product_id, mailbox_id, str(b.label, 100), str(b.account_email, 254).trim(), encryptPassword(pass), capacity, position);
   res.json({ ok: true });
 });
 
 app.delete('/api/salla/products/:id', authMiddleware, (req, res) => {
-  const r = db.prepare('DELETE FROM salla_products WHERE id = ? AND seller_id = ?').run(req.params.id, req.seller.id);
+  const r = db.prepare('DELETE FROM salla_accounts WHERE id = ? AND seller_id = ?').run(req.params.id, req.seller.id);
+  db.prepare('DELETE FROM salla_products WHERE id = ? AND seller_id = ?').run(req.params.id, req.seller.id);
   res.json({ ok: true, changed: r.changes });
 });
 
