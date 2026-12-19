@@ -67,6 +67,22 @@ export function initSallaSchema(db) {
       account_password TEXT DEFAULT '',
       UNIQUE (seller_id, salla_product_id)
     );
+    -- One product can use several accounts in turn: each takes up to \`capacity\` buyers (0 = no limit),
+    -- and once it is full the next account (by position) takes over.
+    CREATE TABLE IF NOT EXISTS salla_accounts (
+      id               TEXT PRIMARY KEY,
+      seller_id        TEXT NOT NULL,
+      salla_product_id TEXT NOT NULL,
+      mailbox_id       TEXT NOT NULL,
+      label            TEXT DEFAULT '',
+      account_email    TEXT DEFAULT '',
+      account_password TEXT DEFAULT '',
+      capacity         INTEGER NOT NULL DEFAULT 0,
+      used             INTEGER NOT NULL DEFAULT 0,
+      position         INTEGER NOT NULL DEFAULT 0,
+      created_at       INTEGER DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS salla_accounts_product ON salla_accounts (seller_id, salla_product_id, position);
     CREATE TABLE IF NOT EXISTS salla_orders (
       merchant_id  TEXT NOT NULL,
       order_id     TEXT NOT NULL,
@@ -76,6 +92,10 @@ export function initSallaSchema(db) {
       PRIMARY KEY (merchant_id, order_id)
     );
   `);
+  // Mappings made before accounts existed become the first (unlimited) account of their product.
+  // The old table stays as it is; nothing is deleted.
+  db.exec(`INSERT OR IGNORE INTO salla_accounts (id, seller_id, salla_product_id, mailbox_id, label, account_email, account_password)
+           SELECT id, seller_id, salla_product_id, mailbox_id, label, account_email, account_password FROM salla_products`);
 }
 
 export const sallaReady = () => String(process.env.SALLA_WEBHOOK_SECRET || '').length >= 16;
@@ -307,28 +327,51 @@ export async function handleSallaEvent(db, payload, deps) {
   if (db.prepare('SELECT 1 FROM salla_orders WHERE merchant_id = ? AND order_id = ?').get(merchant, orderId)) return { ok: true, action: 'duplicate' };
 
   const lines = orderLines(data);
-  const maps = db.prepare('SELECT * FROM salla_products WHERE seller_id = ?').all(store.seller_id);
-  const byProduct = new Map(maps.map(m => [m.salla_product_id, m]));
+  const ref = data.reference_id ?? orderId;
   const links = [];
   const perItem = [];
+  const short = [];
+  const nextAccount = (productId) => db.prepare(`SELECT * FROM salla_accounts WHERE seller_id = ? AND salla_product_id = ?
+      AND (capacity = 0 OR used < capacity) ORDER BY position, created_at LIMIT 1`).get(store.seller_id, productId);
+  const hasAny = (productId) => db.prepare('SELECT 1 FROM salla_accounts WHERE seller_id = ? AND salla_product_id = ?').get(store.seller_id, productId);
   for (const line of lines) {
-    const map = byProduct.get(line.productId);
-    if (!map) continue;
-    const ref = data.reference_id ?? orderId;
-    const r = deps.createSlots(store.seller_id, {
-      mailbox_id: map.mailbox_id, label: `${map.label || line.name || 'سلة'} — طلب ${ref}`.slice(0, 100),
-      account_email: map.account_email, account_password: map.account_password ? decryptPassword(map.account_password) : '',
-      count: line.qty,
-    });
-    const mine = (r.created || []).map(s => ({ name: map.label || line.name, url: `${deps.baseUrl}/code.html?t=${s.token}` }));
+    if (!hasAny(line.productId)) continue;
+    let left = line.qty;
+    const mine = [];
+    let name = line.name;
+    // Fill the current account, then roll over to the next one for the rest of the quantity.
+    while (left > 0) {
+      const acc = nextAccount(line.productId);
+      if (!acc) break;
+      name = acc.label || line.name;
+      const n = acc.capacity ? Math.min(left, acc.capacity - acc.used) : left;
+      const r = deps.createSlots(store.seller_id, {
+        mailbox_id: acc.mailbox_id, label: `${acc.label || line.name || 'سلة'} — طلب ${ref}`.slice(0, 100),
+        account_email: acc.account_email, account_password: acc.account_password ? decryptPassword(acc.account_password) : '',
+        count: n,
+      });
+      const made = r.created || [];
+      if (!made.length) break; // plan or trial limit: stop, the rest is reported below
+      db.prepare('UPDATE salla_accounts SET used = used + ? WHERE id = ?').run(made.length, acc.id);
+      mine.push(...made.map(sl => ({ name: acc.label || line.name, url: `${deps.baseUrl}/code.html?t=${sl.token}` })));
+      left -= made.length;
+      if (made.length < n) break;
+    }
+    if (left > 0) short.push({ name: name || `#${line.productId}`, missing: left });
     links.push(...mine);
     if (line.itemId && mine.length) perItem.push({ itemId: line.itemId, urls: mine.map(l => l.url) });
   }
   // Claim the order even when nothing matched, so a later status update does not repeat the work.
   db.prepare('INSERT OR IGNORE INTO salla_orders (merchant_id, order_id, seller_id, links) VALUES (?, ?, ?, ?)').run(merchant, orderId, store.seller_id, links.length);
-  if (!links.length) return { ok: true, action: 'no_mapped_items' };
+  const f = deps.fetchImpl || fetch;
+  // Tell the merchant (order history is not shown to the customer) when accounts ran out.
+  const shortNote = short.length ? '\n⚠️ تنبيه للمتجر: ' + short.map(x => `${x.name}: ${x.missing} بدون رابط`).join('، ') +
+    ' — الحسابات المربوطة بالمنتج امتلأت. أضف حساب جديد للمنتج في Mr10x وأرسل للزبون رابطه.' : '';
+  if (!links.length) {
+    if (short.length) { await noteOnOrder(db, store, orderId, shortNote.trim(), f); return { ok: true, action: 'accounts_full' }; }
+    return { ok: true, action: 'no_mapped_items' };
+  }
 
-  const ref = data.reference_id ?? orderId;
   const text = `روابط كود التحقق لطلبك #${ref}:\n` + links.map(l => `• ${l.name}: ${l.url}`).join('\n') +
     '\nافتح الرابط وقت تسجيل الدخول واضغط «جيب الكود».';
   const email = String(data.customer?.email || '').trim();
@@ -341,8 +384,7 @@ export async function handleSallaEvent(db, payload, deps) {
         <p>افتح الرابط وقت تسجيل الدخول واضغط «جيب الكود».</p></div>`,
     }).catch(() => {});
   }
-  const f = deps.fetchImpl || fetch;
   for (const it of perItem) await attachToOrderItem(db, store, it.itemId, it.urls.join(' \n '), f);
-  await noteOnOrder(db, store, orderId, text, f);
+  await noteOnOrder(db, store, orderId, text + shortNote, f);
   return { ok: true, action: 'delivered', links: links.length };
 }

@@ -750,10 +750,26 @@ async function loadSalla() {
   document.getElementById('salla-nomb').style.display = mailboxCache.length ? 'none' : 'block';
   mb.onchange = () => { const m = mailboxCache.find(x => x.id === mb.value); if (m) document.getElementById('salla-acc').value = m.email; };
   mb.onchange();
-  const nameOf = id => { const m = mailboxCache.find(x => x.id === id); return m ? m.email : '—'; };
-  document.getElementById('salla-products').innerHTML = d.products.map(p => `
-    <div class="lk"><div class="lk-url">${escapeHtml(p.label || 'منتج')} · <span dir="ltr">#${escapeHtml(p.salla_product_id)}</span> ← <span dir="ltr">${escapeHtml(nameOf(p.mailbox_id))}</span></div>
-    <button class="btn-sm danger" onclick="sallaDelProduct('${p.id}')">حذف</button></div>`).join('');
+  // المنتجات مجمّعة: كل منتج وحساباته بالترتيب، مع كم مستخدم دخل كل حساب
+  const groups = new Map();
+  for (const p of d.products) { if (!groups.has(p.salla_product_id)) groups.set(p.salla_product_id, []); groups.get(p.salla_product_id).push(p); }
+  let html = '';
+  for (const [pid, accs] of groups) {
+    const current = accs.find(a => !a.capacity || a.used < a.capacity);
+    const title = escapeHtml(accs[0].label || 'منتج');
+    html += `<div class="sp-group"><div class="sp-head"><span>${title} <span class="modal-hint" style="padding:0;background:none;border:0" dir="ltr">#${escapeHtml(pid)}</span></span>
+      <button class="btn-sm accent" onclick="sallaAddAccountFor('${escapeHtml(pid)}','${escapeHtml(accs[0].label || '').replace(/'/g, '')}')">+ حساب ثاني</button></div>`;
+    for (const a of accs) {
+      const full = a.capacity && a.used >= a.capacity;
+      const badge = full ? '<span class="sp-badge full">ممتلئ</span>' : (a === current ? '<span class="sp-badge now">الحالي</span>' : '<span class="sp-badge">ينتظر</span>');
+      html += `<div class="sp-acc"><div><div class="em">${escapeHtml(a.account_email)}</div>
+        <div class="modal-hint" style="padding:0;background:none;border:0;margin:2px 0 0">${a.used} ${a.capacity ? 'من ' + a.capacity : '(بدون حد)'} مستخدم</div></div>
+        <div style="display:flex;gap:6px;align-items:center">${badge}<button class="btn-sm danger" onclick="sallaDelProduct('${a.id}')">حذف</button></div></div>`;
+    }
+    if (!current) html += '<div class="modal-hint" style="margin-top:8px;color:#f87171">كل الحسابات امتلأت. أضف حساب ثاني عشان الطلبات الجاية تاخذ روابط.</div>';
+    html += '</div>';
+  }
+  document.getElementById('salla-products').innerHTML = html;
   loadSallaCatalog();
 }
 // قائمة منتجات المتجر من سلة؛ لو ما جات (صلاحية ناقصة مثلاً) تبقى خانة رقم المنتج
@@ -780,15 +796,27 @@ async function sallaAddProduct() {
   if (!v('salla-pid').trim()) { err.textContent = 'اختر المنتج'; err.style.display = 'block'; return; }
   if (!v('salla-pass')) { err.textContent = 'باسورد الحساب مطلوب'; err.style.display = 'block'; return; }
   const r = await apiFetch('/api/salla/products', { method: 'POST', body: JSON.stringify({
-    salla_product_id: v('salla-pid').trim(), mailbox_id: v('salla-mb'), label: v('salla-label').trim(),
+    salla_product_id: v('salla-pid').trim(), mailbox_id: v('salla-mb'), label: v('salla-label').trim(), capacity: Number(v('salla-cap')) || 0,
     account_email: v('salla-acc').trim(), account_password: v('salla-pass') }) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { err.textContent = d.message || 'تعذّر الربط. تأكد من البيانات.'; err.style.display = 'block'; return; }
   document.getElementById('salla-pid').value = ''; document.getElementById('salla-pass').value = '';
-  document.getElementById('salla-pick').value = ''; document.getElementById('salla-label').value = '';
+  document.getElementById('salla-pick').value = ''; document.getElementById('salla-label').value = ''; document.getElementById('salla-cap').value = '';
   toast('تم ربط المنتج ✓'); loadSalla();
 }
+// يضيف حساب جديد لنفس المنتج: يعبّي المنتج ويوديه للنموذج
+function sallaAddAccountFor(pid, label) {
+  const sel = document.getElementById('salla-pick');
+  document.getElementById('salla-pid').value = pid;
+  document.getElementById('salla-label').value = label;
+  if (sel && [...sel.options].some(o => o.value === pid)) sel.value = pid;
+  else { document.getElementById('salla-pid-wrap').style.display = 'block'; }
+  document.getElementById('salla-pass').value = '';
+  document.getElementById('salla-mb').focus();
+  toast('اختر الإيميل الجديد وحط باسورده ✓', 3500);
+}
 async function sallaDelProduct(id) {
+  if (!confirm('حذف هالحساب من المنتج؟ الروابط اللي انعطت للزباين تبقى شغالة.')) return;
   await apiFetch('/api/salla/products/' + id, { method: 'DELETE' }); loadSalla();
 }
 
