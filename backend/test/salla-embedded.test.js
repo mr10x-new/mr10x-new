@@ -26,6 +26,7 @@ before(async () => {
       return data ? json(200, { status: 200, success: true, data }) : json(401, { status: 401, success: false });
     }
     if (u.includes('/admin/v2/products')) return json(200, { data: u.includes('page=1') ? catalog : [] });
+    if (/\/admin\/v2\/orders\/\d+\/histories$/.test(u)) return json(200, { status: 200, success: true, data: {} });
     return json(404, {});
   };
   await start();
@@ -157,4 +158,25 @@ test('catalog: the store\'s own products, nothing for an account with no store, 
   assert.equal(calls[0].headers.authorization, 'Bearer tok-880050');
   const stranger = await makeSeller();
   assert.deepEqual((await api('GET', '/api/salla/catalog', { token: stranger.token })).json.products, []);
+});
+
+test('a paid order adds the links as a note on the Salla order, in the field Salla reads (note)', async () => {
+  await hook({ event: 'app.store.authorize', merchant: 880060, data: { access_token: 'tok-880060', refresh_token: 'ref', expires: 9999999999 } });
+  tokens.set('em_tok_store_g', { merchant_id: 880060, user_id: 6, exp: future() });
+  const t = (await login('em_tok_store_g')).json.token;
+  const mb = await api('POST', '/api/mailboxes', { token: t, body: { email: 'chatgpt880060@gmail.com', provider: 'gmail' } });
+  assert.equal((await api('POST', '/api/salla/products', { token: t, body: {
+    salla_product_id: '5550001', mailbox_id: mb.json.id, label: 'ChatGPT', account_email: 'a@b.co', account_password: 'pw-1' } })).status, 200);
+  calls.length = 0;
+  const r = await hook({ event: 'order.created', merchant: 880060, data: {
+    id: 9990001, reference_id: 307290999, status: { slug: 'under_review' },
+    customer: { email: 'buyer@example.com', first_name: 'A' }, items: [{ product: { id: 5550001 }, quantity: 1 }] } });
+  assert.equal(r.json.action, 'delivered');
+  const note = calls.find(c => c.url.endsWith('/admin/v2/orders/9990001/histories'));
+  assert.ok(note, 'note sent to Salla');
+  assert.equal(note.headers.authorization, 'Bearer tok-880060');
+  const body = JSON.parse(note.body);
+  assert.deepEqual(Object.keys(body), ['note']);
+  assert.match(body.note, /307290999/);
+  assert.match(body.note, /code\.html\?t=[a-f0-9]+/);
 });
