@@ -746,10 +746,10 @@ async function loadSalla() {
   document.getElementById('salla-map').style.display = linked ? 'block' : 'none';
   if (!linked) return;
   const mb = document.getElementById('salla-mb');
-  mb.innerHTML = mailboxCache.map(m => `<option value="${m.id}">${escapeHtml(m.label || m.email)} — ${escapeHtml(m.email)}</option>`).join('');
+  mb.innerHTML = mailboxCache.map(m => `<option value="${m.id}">${escapeHtml(m.email)}</option>`).join('');
   document.getElementById('salla-nomb').style.display = mailboxCache.length ? 'none' : 'block';
   mb.onchange = () => { const m = mailboxCache.find(x => x.id === mb.value); if (m) document.getElementById('salla-acc').value = m.email; };
-  if (!document.getElementById('salla-acc').value) mb.onchange();
+  mb.onchange();
   const nameOf = id => { const m = mailboxCache.find(x => x.id === id); return m ? m.email : '—'; };
   document.getElementById('salla-products').innerHTML = d.products.map(p => `
     <div class="lk"><div class="lk-url">${escapeHtml(p.label || 'منتج')} · <span dir="ltr">#${escapeHtml(p.salla_product_id)}</span> ← <span dir="ltr">${escapeHtml(nameOf(p.mailbox_id))}</span></div>
@@ -775,13 +775,17 @@ async function openSalla() { openModal('salla-modal'); if (!mailboxCache.length)
 async function sallaAddProduct() {
   const v = id => document.getElementById(id).value;
   const err = document.getElementById('salla-err'); err.style.display = 'none';
+  const m = mailboxCache.find(x => x.id === v('salla-mb'));
+  if (m) document.getElementById('salla-acc').value = m.email;
+  if (!v('salla-pid').trim()) { err.textContent = 'اختر المنتج'; err.style.display = 'block'; return; }
+  if (!v('salla-pass')) { err.textContent = 'باسورد الحساب مطلوب'; err.style.display = 'block'; return; }
   const r = await apiFetch('/api/salla/products', { method: 'POST', body: JSON.stringify({
     salla_product_id: v('salla-pid').trim(), mailbox_id: v('salla-mb'), label: v('salla-label').trim(),
     account_email: v('salla-acc').trim(), account_password: v('salla-pass') }) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { err.textContent = d.message || 'تعذّر الربط. تأكد من البيانات.'; err.style.display = 'block'; return; }
   document.getElementById('salla-pid').value = ''; document.getElementById('salla-pass').value = '';
-  document.getElementById('salla-pick').value = '';
+  document.getElementById('salla-pick').value = ''; document.getElementById('salla-label').value = '';
   toast('تم ربط المنتج ✓'); loadSalla();
 }
 async function sallaDelProduct(id) {
@@ -789,21 +793,21 @@ async function sallaDelProduct(id) {
 }
 
 let ownTimer = null;
+// مربع واحد: آخر كود وصل للإيميل (رسايلنا نحن للزبون ما نعرضها)
 async function renderOwnMessages(mailboxId) {
   const box = document.getElementById('own-messages');
   const r = await apiFetch('/api/mailboxes/' + mailboxId + '/messages').catch(() => null);
   if (!r || !r.ok) return;
   const list = await r.json();
-  const linkify = t => escapeHtml(t).replace(/https?:\/\/[^\s<>"']+/g, u => `<a href="${u}" target="_blank" rel="noopener noreferrer nofollow" style="color:var(--accent);word-break:break-all">${u}</a>`);
-  const codeOf = m => ((`${m.subject || ''} ${m.body || ''}`).match(/\b\d{4,8}\b/) || [])[0];
-  box.innerHTML = list.length ? list.map(m => `
-    <div class="imap-step" style="margin-bottom:8px">
-      <div style="font-weight:700;margin-bottom:2px">${escapeHtml(m.subject || '(بدون عنوان)')}</div>
-      ${codeOf(m) ? `<div class="own-code">${escapeHtml(codeOf(m))}</div>` : ''}
-      <div class="modal-hint" dir="ltr" style="margin-bottom:6px">${escapeHtml(m.from_addr || '')} · ${new Date(m.received_at * 1000).toLocaleString('ar-SA')}</div>
-      <details><summary class="modal-hint" style="cursor:pointer">عرض الرسالة كاملة</summary>
-      <div style="white-space:pre-wrap;font-size:13px;max-height:220px;overflow:auto;margin-top:6px">${linkify((m.body || '').slice(0, 4000))}</div></details>
-    </div>`).join('') : '<div class="modal-hint">ما وصل شي للحين… أول ما يوصل كود يطلع هنا. الرسايل تبقى 3 أيام.</div>';
+  const codeOf = m => ((`${m.subject || ''} ${m.body || ''}`).match(/(?<![\d#])\d{4,8}(?!\d)/) || [])[0];
+  const hit = list.filter(m => !/@mr10x\.co\b/i.test(m.from_addr || ''))
+    .sort((x, y) => (y.received_at || 0) - (x.received_at || 0)).find(codeOf);
+  if (!hit) { box.innerHTML = '<div class="own-codebox empty">ما وصل كود للحين… أول ما يوصل يطلع هنا</div>'; return; }
+  const code = codeOf(hit);
+  box.innerHTML = `<div class="own-codebox"><div class="own-code">${escapeHtml(code)}</div>
+    <div class="modal-hint">${new Date(hit.received_at * 1000).toLocaleString('ar-SA')}</div>
+    <button type="button" class="btn-sm accent" id="own-code-copy">نسخ الكود</button></div>`;
+  document.getElementById('own-code-copy').onclick = () => copyText(code, 'تم نسخ الكود ✓');
 }
 async function openOwnMessages(mailboxId, justCreated, emailHint) {
   if (!mailboxCache.find(m => m.id === mailboxId)) await loadMailboxes();

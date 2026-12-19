@@ -161,7 +161,9 @@ export function orderLines(order) {
     const pid = it?.product?.id ?? it?.product_id;
     if (pid === undefined || pid === null) continue;
     const qty = Math.max(1, Math.min(10, Math.floor(Number(it?.quantity) || 1)));
-    out.push({ productId: String(pid), qty, name: String(it?.name || it?.product?.name || '').slice(0, 100) });
+    const iid = it?.id;
+    out.push({ productId: String(pid), qty, name: String(it?.name || it?.product?.name || '').slice(0, 100),
+      itemId: iid !== undefined && iid !== null && /^\d{1,20}$/.test(String(iid)) ? String(iid) : null });
   }
   return out;
 }
@@ -214,6 +216,24 @@ export async function listSallaProducts(db, store, fetchImpl = fetch) {
 }
 
 /** Best-effort: add the links as a note on the Salla order. Never throws. */
+/**
+ * Best-effort: put the links on the order item itself, so the customer finds them in the order page
+ * («عرض الطلب») like a digital product's code. Salla: POST /orders/items/{item}/digital { code }.
+ */
+async function attachToOrderItem(db, store, itemId, code, fetchImpl) {
+  try {
+    const token = await getAccessToken(db, store, fetchImpl);
+    if (!token) return false;
+    const r = await fetchImpl(`${API}/orders/items/${encodeURIComponent(itemId)}/digital`, {
+      method: 'POST', redirect: 'manual',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+    if (!r.ok) console.warn('[salla] order item code refused:', r.status);
+    return r.ok;
+  } catch { return false; }
+}
+
 async function noteOnOrder(db, store, orderId, text, fetchImpl) {
   try {
     const token = await getAccessToken(db, store, fetchImpl);
@@ -283,6 +303,7 @@ export async function handleSallaEvent(db, payload, deps) {
   const maps = db.prepare('SELECT * FROM salla_products WHERE seller_id = ?').all(store.seller_id);
   const byProduct = new Map(maps.map(m => [m.salla_product_id, m]));
   const links = [];
+  const perItem = [];
   for (const line of lines) {
     const map = byProduct.get(line.productId);
     if (!map) continue;
@@ -292,7 +313,9 @@ export async function handleSallaEvent(db, payload, deps) {
       account_email: map.account_email, account_password: map.account_password ? decryptPassword(map.account_password) : '',
       count: line.qty,
     });
-    for (const s of r.created || []) links.push({ name: map.label || line.name, url: `${deps.baseUrl}/code.html?t=${s.token}` });
+    const mine = (r.created || []).map(s => ({ name: map.label || line.name, url: `${deps.baseUrl}/code.html?t=${s.token}` }));
+    links.push(...mine);
+    if (line.itemId && mine.length) perItem.push({ itemId: line.itemId, urls: mine.map(l => l.url) });
   }
   // Claim the order even when nothing matched, so a later status update does not repeat the work.
   db.prepare('INSERT OR IGNORE INTO salla_orders (merchant_id, order_id, seller_id, links) VALUES (?, ?, ?, ?)').run(merchant, orderId, store.seller_id, links.length);
@@ -311,6 +334,8 @@ export async function handleSallaEvent(db, payload, deps) {
         <p>افتح الرابط وقت تسجيل الدخول واضغط «جيب الكود».</p></div>`,
     }).catch(() => {});
   }
-  await noteOnOrder(db, store, orderId, text, deps.fetchImpl || fetch);
+  const f = deps.fetchImpl || fetch;
+  for (const it of perItem) await attachToOrderItem(db, store, it.itemId, it.urls.join(' \n '), f);
+  await noteOnOrder(db, store, orderId, text, f);
   return { ok: true, action: 'delivered', links: links.length };
 }

@@ -1038,6 +1038,39 @@ body {
 .embed-only { display: none !important; }
 body.embed .embed-only { display: grid !important; }
 body.embed .embed-hide { display: none !important; }
+
+/* ── نوافذ اللوحة: أكبر وأرتب (كل النوافذ، في الموقع وداخل سلة) ── */
+.modal { max-width: 560px; border-radius: 20px; }
+.imap-modal { max-width: 600px; }
+.modal:not(.imap-modal) { max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); overflow-y: auto; }
+.modal-header { padding: 22px 28px 18px; }
+.modal-title { font-size: 19px; font-weight: 800; }
+.modal-close { width: 34px; height: 34px; border-radius: 9px; font-size: 18px; }
+.modal-body { padding: 24px 28px 28px; }
+.modal-field { margin-bottom: 18px; }
+.modal-field label { font-size: 14px; font-weight: 600; color: var(--text); margin-bottom: 8px; }
+.modal-field input, .modal-field select { padding: 13px 15px; font-size: 15px; border-radius: 12px; }
+.modal-hint { font-size: 13px; line-height: 1.75; padding: 10px 14px; border-radius: 10px; }
+.modal-body .btn-primary { padding: 15px; font-size: 16px; border-radius: 12px; }
+.prov-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.prov-btn { min-height: 54px; padding: 12px 10px; font-size: 14.5px; line-height: 1.35; border-radius: 12px; display: flex; align-items: center; justify-content: center; text-align: center; }
+.prov-btn[data-prov="ownmail"] { grid-column: 1 / -1; min-height: 50px; border-style: dashed; border-color: rgba(245,159,11,0.45); color: var(--accent); }
+.prov-btn[data-prov="ownmail"].active { border-style: solid; }
+.own-step { padding: 16px; border-radius: 14px; margin-bottom: 12px; }
+.own-step-h { font-size: 15.5px; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
+.own-n { width: 26px; height: 26px; font-size: 14px; margin-left: 0; flex: none; }
+.own-codebox { text-align: center; background: var(--surface); border: 1.5px solid rgba(245,159,11,0.4); border-radius: 14px; padding: 18px 14px; }
+.own-codebox .own-code { display: block; font-size: 38px; letter-spacing: 8px; margin: 0 0 6px; }
+.own-codebox .modal-hint { background: none; border: 0; padding: 0; margin: 0 0 12px; }
+.own-codebox.empty { color: var(--muted); font-size: 14px; border-style: dashed; border-color: var(--border); }
+.assist-open { padding: 13px; font-size: 14px; border-radius: 12px; }
+.assist-msg { font-size: 14px; }
+@media (max-width: 600px) {
+  .modal, .imap-modal { max-width: 100%; border-radius: 18px; }
+  .modal-header { padding: 18px 18px 14px; }
+  .modal-body { padding: 18px; }
+  .prov-row { grid-template-columns: repeat(2, 1fr); }
+}
 </style>
 </head>
 <body>
@@ -1363,10 +1396,10 @@ body.embed .embed-hide { display: none !important; }
         <div class="modal-hint" id="salla-nomb" style="display:none">ما عندك إيميل مربوط للحين. اقفل النافذة واضغط «إضافة صندوق» أول، وبعدها ارجع هنا.</div>
         <div class="modal-field" style="margin-top:8px"><label>المنتج في متجرك</label><select id="salla-pick"></select></div>
         <div class="modal-field" id="salla-pid-wrap" style="display:none"><label>رقم المنتج في سلة</label><input type="text" id="salla-pid" dir="ltr" inputmode="numeric" placeholder="مثلاً: 728473534"></div>
-        <div class="modal-field"><label>الإيميل اللي توصله الأكواد</label><select id="salla-mb"></select></div>
-        <div class="modal-field"><label>اسم المنتج</label><input type="text" id="salla-label" placeholder="مثلاً: ChatGPT شهر"></div>
-        <div class="modal-field"><label>إيميل الحساب</label><input type="email" id="salla-acc" dir="ltr"></div>
-        <div class="modal-field"><label>باسورد الحساب <span style="color:#f87171">*</span></label><input type="text" id="salla-pass" dir="ltr" autocomplete="off"></div>
+        <div class="modal-field"><label>إيميل الحساب</label><select id="salla-mb"></select></div>
+        <div class="modal-field"><label>باسورد الحساب <span style="color:#f87171">*</span></label><input type="text" id="salla-pass" dir="ltr" autocomplete="off" placeholder="كلمة سر حساب البرنامج"></div>
+        <input type="hidden" id="salla-label"><input type="hidden" id="salla-acc">
+        <div class="modal-hint">مع كل طلب مدفوع، الزبون يوصله رابط الكود بالإيميل، ويلقاه داخل طلبه في سلة.</div>
         <button class="btn-primary" onclick="sallaAddProduct()">ربط المنتج</button>
         <div class="modal-err" id="salla-err"></div>
         <div id="salla-products" style="margin-top:10px"></div>
@@ -1418,9 +1451,8 @@ body.embed .embed-hide { display: none !important; }
         <div class="modal-hint" style="margin-top:6px">الروابط تطلع في بطاقة الصندوق، انسخها ووزّعها على زبايتك.</div>
       </div>
       <div class="own-step">
-        <div class="own-step-h">📩 الأكواد والرسايل <span class="modal-hint" style="font-weight:400">(تتحدّث تلقائياً)</span></div>
-        <div class="modal-hint">يا راعي المتجر، أي كود يوصل لهالإيميل يطلع لك هنا، عشان تفعّل حسابك في البرنامج. وبعد ما توزّع الروابط، الأكواد تروح للزبون تلقائياً.</div>
-        <div id="own-messages" style="margin-top:10px"></div>
+        <div class="own-step-h">🔑 آخر كود وصل</div>
+        <div id="own-messages" style="margin-top:8px"></div>
       </div>
       <button type="button" class="assist-open" onclick="openAssistant()">🤖 ما عرفت تربط إيميلك؟ خلّ المساعد يعلمك خطوة بخطوة</button>
       <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
