@@ -1198,6 +1198,7 @@ body {
           <div class="section-title">صناديق البريد</div>
           <div class="section-count" id="mailboxes-count"></div>
         </div>
+        <button class="btn-add" style="background:transparent;border:1px solid var(--accent);color:var(--accent);margin-inline-end:8px" onclick="openSalla()">🛒 ربط سلة</button>
         <button class="btn-add" onclick="openAddMailbox()">
           <span>+</span> إضافة صندوق
         </button>
@@ -1325,6 +1326,39 @@ body {
       <button type="button" class="assist-open" onclick="openAssistant()">🤖 ما عرفت تربط إيميلك؟ خلّ المساعد يعلمك خطوة بخطوة</button>
       <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a> <span dir="ltr">+966 58 019 8626</span></div>
       <div class="modal-hint">نقرأ الصندوق بس لما الزبون يفتح رابطه، ونطلع منه كود التحقق.</div>
+    </div>
+  </div>
+</div>
+<div class="modal-overlay" id="salla-modal" onclick="if(event.target===this)closeModal('salla-modal')">
+  <div class="modal imap-modal">
+    <div class="modal-header">
+      <span class="modal-title">🛒 ربط متجرك في سلة</span>
+      <button class="modal-close" onclick="closeModal('salla-modal')">✕</button>
+    </div>
+    <div class="modal-body imap-body">
+      <div class="modal-hint">مع كل طلب مدفوع في متجرك بسلة، رابط الكود يوصل لزبونك تلقائياً بالإيميل وفي ملاحظات الطلب. وتقدر تكمل تولّد الروابط يدوي من هنا مثل قبل.</div>
+      <div class="own-step">
+        <div class="own-step-h"><span class="own-n">١</span> ثبّت تطبيق Mr10x من متجر تطبيقات سلة</div>
+        <div class="modal-hint" id="salla-store-state">جاري التحميل…</div>
+      </div>
+      <div class="own-step">
+        <div class="own-step-h"><span class="own-n">٢</span> اربط المتجر بحسابك</div>
+        <div class="modal-hint">اضغط الزر، وانسخ الكود، والصقه في إعدادات تطبيق Mr10x داخل سلة. الكود يشتغل ساعة ومرة وحدة.</div>
+        <button class="btn-sm accent" style="margin-top:8px" onclick="sallaCode()">طلّع كود الربط</button>
+        <div class="own-code" id="salla-code" style="display:none;margin-top:8px"></div>
+      </div>
+      <div class="own-step">
+        <div class="own-step-h"><span class="own-n">٣</span> اربط منتجاتك بالصناديق</div>
+        <div class="modal-field" style="margin-top:8px"><label>رقم المنتج في سلة</label><input type="text" id="salla-pid" dir="ltr" inputmode="numeric" placeholder="مثلاً: 728473534"></div>
+        <div class="modal-field"><label>الصندوق</label><select id="salla-mb"></select></div>
+        <div class="modal-field"><label>اسم المنتج</label><input type="text" id="salla-label" placeholder="مثلاً: ChatGPT شهر"></div>
+        <div class="modal-field"><label>إيميل الحساب</label><input type="email" id="salla-acc" dir="ltr"></div>
+        <div class="modal-field"><label>باسورد الحساب <span style="color:#f87171">*</span></label><input type="text" id="salla-pass" dir="ltr" autocomplete="off"></div>
+        <button class="btn-primary" onclick="sallaAddProduct()">ربط المنتج</button>
+        <div class="modal-err" id="salla-err"></div>
+        <div id="salla-products" style="margin-top:10px"></div>
+      </div>
+      <div class="wa-help" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted)">واجهت مشكلة؟ <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a></div>
     </div>
   </div>
 </div>
