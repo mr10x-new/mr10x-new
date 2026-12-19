@@ -27,6 +27,7 @@ before(async () => {
     }
     if (u.includes('/admin/v2/products')) return json(200, { data: u.includes('page=1') ? catalog : [] });
     if (/\/admin\/v2\/orders\/\d+\/histories$/.test(u)) return json(200, { status: 200, success: true, data: {} });
+    if (/\/admin\/v2\/orders\/items\/\d+\/digital$/.test(u)) return json(201, { status: 201, success: true, data: { code: 201 } });
     return json(404, {});
   };
   await start();
@@ -170,7 +171,7 @@ test('a paid order adds the links as a note on the Salla order, in the field Sal
   calls.length = 0;
   const r = await hook({ event: 'order.created', merchant: 880060, data: {
     id: 9990001, reference_id: 307290999, status: { slug: 'under_review' },
-    customer: { email: 'buyer@example.com', first_name: 'A' }, items: [{ product: { id: 5550001 }, quantity: 1 }] } });
+    customer: { email: 'buyer@example.com', first_name: 'A' }, items: [{ id: 7770001, product: { id: 5550001 }, quantity: 1 }, { id: 7770002, product: { id: 4040404 }, quantity: 1 }] } });
   assert.equal(r.json.action, 'delivered');
   const note = calls.find(c => c.url.endsWith('/admin/v2/orders/9990001/histories'));
   assert.ok(note, 'note sent to Salla');
@@ -179,4 +180,12 @@ test('a paid order adds the links as a note on the Salla order, in the field Sal
   assert.deepEqual(Object.keys(body), ['note']);
   assert.match(body.note, /307290999/);
   assert.match(body.note, /code\.html\?t=[a-f0-9]+/);
+  // The link also goes on the order item, where the customer sees it; unmapped items get nothing.
+  const item = calls.filter(c => /\/orders\/items\/\d+\/digital$/.test(c.url));
+  assert.equal(item.length, 1);
+  assert.ok(item[0].url.endsWith('/admin/v2/orders/items/7770001/digital'));
+  assert.equal(item[0].headers.authorization, 'Bearer tok-880060');
+  const ib = JSON.parse(item[0].body);
+  assert.deepEqual(Object.keys(ib), ['code']);
+  assert.match(ib.code, /^https?:\/\/[^ ]+\/code\.html\?t=[a-f0-9]+$/);
 });
