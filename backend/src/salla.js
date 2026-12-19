@@ -88,7 +88,8 @@ export function verifySallaSignature(rawBody, signature, secret = process.env.SA
  * is looking at the page. Returns { merchant } or null — never throws.
  */
 export async function introspectEmbeddedToken(token, fetchImpl = fetch) {
-  if (typeof token !== 'string' || token.length < 8 || token.length > 4096) return null;
+  // Salla's embedded tokens are long (about 6,400 characters); the request body itself is capped at 64 KB.
+  if (typeof token !== 'string' || token.length < 8 || token.length > 16384) return null;
   let j;
   try {
     const r = await fetchImpl(INTROSPECT_URL, {

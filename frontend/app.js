@@ -1102,14 +1102,18 @@ function embedFail(msg) {
   if (el) el.innerHTML = '<div style="font-size:17px;font-weight:800;margin-bottom:8px">' + escapeHtml(msg) + '</div>' +
     '<div>حدّث الصفحة، وإذا تكررت <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a></div>';
 }
-let embedRefreshed = false;
+// ما نعيد التحميل تلقائي (ممكن يدور بدون توقف): نعرض زر، والتاجر يضغطه فتعطينا سلة رمز جديد
 function embedRefresh() {
-  const em = window.Salla && window.Salla.embedded;
   TOKEN = null;
-  if (em && em.auth && !embedRefreshed) { embedRefreshed = true; try { em.auth.refresh(); return; } catch {} }
   document.getElementById('dashboard-screen').style.display = 'none';
-  document.getElementById('embed-wait').style.display = 'flex';
-  embedFail('انتهت الجلسة');
+  const el = document.getElementById('embed-wait');
+  el.style.display = 'flex';
+  el.innerHTML = '<div style="font-size:17px;font-weight:800;margin-bottom:12px">انتهت الجلسة</div>' +
+    '<button class="btn-sm accent" id="embed-retry">افتح من جديد</button>';
+  document.getElementById('embed-retry').onclick = () => {
+    const em = window.Salla && window.Salla.embedded;
+    try { em.auth.refresh(); } catch { location.reload(); }
+  };
 }
 async function bootEmbedded() {
   document.body.classList.add('embed');
@@ -1130,7 +1134,7 @@ async function bootEmbedded() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: em.auth.getToken() || '' })
     });
-    if (r.status === 401) { embedRefresh(); return; }
+    if (r.status === 401) { try { em.ready(); } catch {} embedRefresh(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.token) throw new Error('login');
     TOKEN = d.token;

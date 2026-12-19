@@ -65,6 +65,16 @@ test('a token Salla does not confirm opens nothing and creates nothing', async (
   assert.equal((await login('em_tok_no_merchant')).status, 401);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM sellers').get().n, before);
   assert.equal(await introspectEmbeddedToken('em_tok_x', async () => { throw new Error('network down'); }), null);
+  // Oversized input never reaches Salla.
+  calls.length = 0;
+  assert.equal((await login('v'.repeat(16385))).status, 401);
+  assert.equal(calls.length, 0);
+});
+
+test('a real-size Salla token (about 6,400 characters) is accepted', async () => {
+  const long = 'v4s.public.' + 'A'.repeat(6414);
+  tokens.set(long, { merchant_id: 880005, user_id: 2, exp: future() });
+  assert.equal((await login(long)).status, 200);
 });
 
 test('the store comes from Salla, not from the request; one account per store', async () => {
