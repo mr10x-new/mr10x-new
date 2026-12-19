@@ -1,5 +1,8 @@
 const API = window.MR10X_API || '';
-let TOKEN = localStorage.getItem('mr10x_token');
+// داخل لوحة سلة (iframe): الجلسة تبقى في الذاكرة فقط، وما نلمس تخزين المتصفح أبداً
+const EMBED = location.pathname === '/salla.html';
+const LS = EMBED ? { getItem: () => null, setItem() {}, removeItem() {} } : localStorage;
+let TOKEN = LS.getItem('mr10x_token');
 let isRegister = false;
 let pendingVerifyId = null;
 let pendingFormData = null;
@@ -122,8 +125,8 @@ async function submitAuth() {
         return;
       }
       TOKEN = data.token;
-      localStorage.setItem('mr10x_token', TOKEN);
-      localStorage.setItem('mr10x_name', data.name || '');
+      LS.setItem('mr10x_token', TOKEN);
+      LS.setItem('mr10x_name', data.name || '');
       showDashboard(data.name);
       loadAll();
     } finally {
@@ -156,8 +159,8 @@ async function confirmVerify() {
   if (!r.ok) { errEl.textContent = data.error || 'رمز خاطئ'; errEl.style.display = 'block'; return; }
 
   TOKEN = data.token;
-  localStorage.setItem('mr10x_token', TOKEN);
-  localStorage.setItem('mr10x_name', data.name || '');
+  LS.setItem('mr10x_token', TOKEN);
+  LS.setItem('mr10x_name', data.name || '');
   if (resendCountdownTimer) clearInterval(resendCountdownTimer);
   showDashboard(data.name);
   loadAll();
@@ -209,12 +212,14 @@ async function resendCode() {
 }
 
 function logout() {
+  // داخل سلة ما فيه شاشة دخول: نطلب من سلة رمز جديد
+  if (EMBED) { embedRefresh(); return; }
   // H-02: end the server-side session too (fire and forget)
   if (TOKEN) {
     fetch(API + '/api/logout', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, keepalive: true }).catch(() => {});
   }
-  localStorage.removeItem('mr10x_token');
-  localStorage.removeItem('mr10x_name');
+  LS.removeItem('mr10x_token');
+  LS.removeItem('mr10x_name');
   TOKEN = null;
   document.getElementById('dashboard-screen').style.display = 'none';
   document.getElementById('auth-screen').style.display = 'flex';
@@ -430,16 +435,26 @@ async function loadMailboxes() {
   decorateMailboxCards();
 }
 
+// داخل سلة: قوقل ومايكروسوفت ما يفتحون داخل إطار، فنفتح الموافقة في نافذة جديدة (تنفتح قبل الطلب عشان ما تنحجب)
+function oauthWindow() { try { return EMBED ? window.open('about:blank', '_blank') : null; } catch { return null; } }
+function oauthGo(url, w) {
+  if (!EMBED) { window.location.href = url; return; }
+  if (w && !w.closed) { w.location.href = url; toast('كمّل الموافقة في النافذة الجديدة، وارجع هنا ✓', 6000); return; }
+  const em = window.Salla && window.Salla.embedded;
+  if (em && em.page && em.page.redirect) em.page.redirect(url); else toast('اسمح بالنوافذ المنبثقة وحاول مرة ثانية');
+}
 async function connectOutlook(mailboxId) {
+  const w = oauthWindow();
   try {
     const r = await apiFetch('/api/auth/outlook/start?mailbox_id=' + mailboxId);
     const data = await r.json().catch(() => ({}));
     if (!r.ok || !data.url) {
+      if (w) w.close();
       toast(r.status === 503 ? 'ربط Outlook غير مفعّل حالياً — تواصل مع الدعم' : 'فشل بدء ربط Outlook');
       return;
     }
-    window.location.href = data.url;
-  } catch { toast('تعذّر الاتصال، حاول مرة أخرى'); }
+    oauthGo(data.url, w);
+  } catch { if (w) w.close(); toast('تعذّر الاتصال، حاول مرة أخرى'); }
 }
 
 async function disconnectOutlook(mailboxId) {
@@ -449,9 +464,11 @@ async function disconnectOutlook(mailboxId) {
 }
 
 async function connectGmail(mailboxId) {
+  const w = oauthWindow();
   try {
     const r = await apiFetch('/api/auth/gmail/start?mailbox_id=' + mailboxId);
     if (!r.ok) {
+      if (w) w.close();
       if (r.status === 503) {
         toast('خدمة Gmail غير مفعّلة — تواصل مع الدعم');
       } else if (r.status === 403) {
@@ -462,7 +479,7 @@ async function connectGmail(mailboxId) {
       return;
     }
     const data = await r.json();
-    if (data.url) window.location.href = data.url;
+    if (data.url) oauthGo(data.url, w); else if (w) w.close();
   } catch (err) {
     toast('خطأ في الاتصال بالخادم');
   }
@@ -707,28 +724,40 @@ function updateOwnAvailability() {
 async function loadSalla() {
   const r = await apiFetch('/api/salla/status'); if (!r.ok) return;
   const d = await r.json();
+  const linked = d.stores.length > 0;
   const st = document.getElementById('salla-store-state');
-  st.innerHTML = d.stores.length
+  st.innerHTML = linked
     ? d.stores.map(x => `<span class="badge badge-green">✓ متجر سلة رقم ${escapeHtml(x.merchant_id)} مربوط</span>`).join(' ')
-    : (d.available ? 'ما فيه متجر مربوط للحين. ثبّت التطبيق، ثم سوّ الخطوة ٢.' : 'التطبيق قيد المراجعة عند سلة — قريباً.');
+    : (d.available ? 'ثبّت تطبيق «مستر تن اكس» من متجر تطبيقات سلة، وافتحه من داخل لوحة سلة. كل الربط يتم هناك، بدون أكواد.' : 'التطبيق قيد المراجعة عند سلة — قريباً.');
+  document.getElementById('salla-map').style.display = linked ? 'block' : 'none';
+  if (!linked) return;
   const mb = document.getElementById('salla-mb');
   mb.innerHTML = mailboxCache.map(m => `<option value="${m.id}">${escapeHtml(m.label || m.email)} — ${escapeHtml(m.email)}</option>`).join('');
+  document.getElementById('salla-nomb').style.display = mailboxCache.length ? 'none' : 'block';
   mb.onchange = () => { const m = mailboxCache.find(x => x.id === mb.value); if (m) document.getElementById('salla-acc').value = m.email; };
   if (!document.getElementById('salla-acc').value) mb.onchange();
   const nameOf = id => { const m = mailboxCache.find(x => x.id === id); return m ? m.email : '—'; };
   document.getElementById('salla-products').innerHTML = d.products.map(p => `
     <div class="lk"><div class="lk-url">${escapeHtml(p.label || 'منتج')} · <span dir="ltr">#${escapeHtml(p.salla_product_id)}</span> ← <span dir="ltr">${escapeHtml(nameOf(p.mailbox_id))}</span></div>
     <button class="btn-sm danger" onclick="sallaDelProduct('${p.id}')">حذف</button></div>`).join('');
+  loadSallaCatalog();
+}
+// قائمة منتجات المتجر من سلة؛ لو ما جات (صلاحية ناقصة مثلاً) تبقى خانة رقم المنتج
+async function loadSallaCatalog() {
+  const sel = document.getElementById('salla-pick'), manual = document.getElementById('salla-pid-wrap');
+  const r = await apiFetch('/api/salla/catalog').catch(() => null);
+  const list = r && r.ok ? ((await r.json().catch(() => ({}))).products || []) : [];
+  if (!list.length) { sel.parentElement.style.display = 'none'; manual.style.display = 'block'; return; }
+  sel.innerHTML = '<option value="">اختر المنتج…</option>' +
+    list.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name || 'منتج')} — #${escapeHtml(p.id)}</option>`).join('');
+  sel.parentElement.style.display = 'block'; manual.style.display = 'none';
+  sel.onchange = () => {
+    const p = list.find(x => x.id === sel.value);
+    document.getElementById('salla-pid').value = sel.value;
+    if (p) document.getElementById('salla-label').value = p.name;
+  };
 }
 async function openSalla() { openModal('salla-modal'); if (!mailboxCache.length) await loadMailboxes(); loadSalla(); }
-async function sallaCode() {
-  const r = await apiFetch('/api/salla/connect-code', { method: 'POST' });
-  const d = await r.json().catch(() => ({}));
-  const el = document.getElementById('salla-code');
-  el.style.display = 'inline-block';
-  el.textContent = r.ok ? d.code : 'حاول بعد شوي';
-  if (r.ok) navigator.clipboard.writeText(d.code).then(() => toast('تم نسخ كود الربط ✓')).catch(() => {});
-}
 async function sallaAddProduct() {
   const v = id => document.getElementById(id).value;
   const err = document.getElementById('salla-err'); err.style.display = 'none';
@@ -738,6 +767,7 @@ async function sallaAddProduct() {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { err.textContent = d.message || 'تعذّر الربط. تأكد من البيانات.'; err.style.display = 'block'; return; }
   document.getElementById('salla-pid').value = ''; document.getElementById('salla-pass').value = '';
+  document.getElementById('salla-pick').value = '';
   toast('تم ربط المنتج ✓'); loadSalla();
 }
 async function sallaDelProduct(id) {
@@ -867,7 +897,16 @@ document.addEventListener('DOMContentLoaded', () => {
   if (params.get('register') === '1') {
     if (!isRegister) toggleAuthMode();
   }
-  if (params.get('gmail_connected') === '1') {
+  const oauthOk = params.get('gmail_connected') === '1' || params.get('outlook_connected') === '1';
+  const oauthErr = params.get('gmail_error') || params.get('outlook_error');
+  if (!TOKEN && !EMBED && (oauthOk || oauthErr)) {
+    const box = document.getElementById('oauth-done');
+    document.getElementById('oauth-done-title').textContent = oauthOk ? 'تم ربط الإيميل ✓' : 'ما تم الربط';
+    document.getElementById('oauth-done-text').textContent = oauthOk
+      ? 'تقدر تقفل هالصفحة وترجع للوحتك.' : ('السبب: ' + oauthErr + ' — اقفل الصفحة وحاول مرة ثانية من لوحتك.');
+    box.style.display = 'flex';
+    history.replaceState({}, '', location.pathname);
+  } else if (params.get('gmail_connected') === '1') {
     toast('تم ربط Gmail بنجاح ✓');
     window.history.replaceState({}, '', window.location.pathname);
   }
@@ -1057,17 +1096,71 @@ async function deleteSlot(id) {
   loadSlots();
 }
 
+// ── داخل لوحة سلة ──
+function embedFail(msg) {
+  const el = document.getElementById('embed-wait');
+  if (el) el.innerHTML = '<div style="font-size:17px;font-weight:800;margin-bottom:8px">' + escapeHtml(msg) + '</div>' +
+    '<div>حدّث الصفحة، وإذا تكررت <a href="https://wa.me/966580198626" target="_blank" rel="noopener" style="color:#25D366;font-weight:700">كلمنا واتساب 💬</a></div>';
+}
+let embedRefreshed = false;
+function embedRefresh() {
+  const em = window.Salla && window.Salla.embedded;
+  TOKEN = null;
+  if (em && em.auth && !embedRefreshed) { embedRefreshed = true; try { em.auth.refresh(); return; } catch {} }
+  document.getElementById('dashboard-screen').style.display = 'none';
+  document.getElementById('embed-wait').style.display = 'flex';
+  embedFail('انتهت الجلسة');
+}
+async function bootEmbedded() {
+  document.body.classList.add('embed');
+  document.getElementById('auth-screen').style.display = 'none';
+  document.getElementById('embed-wait').style.display = 'flex';
+  let em = null;
+  try {
+    // مكتبة سلة تقرأ process.env في المتصفح؛ نعرّفها عشان فحص مصدر الرسائل يشتغل
+    if (!window.process) window.process = { env: { NODE_ENV: 'production' } };
+    await new Promise((ok, bad) => {
+      const sc = document.createElement('script');
+      sc.src = 'vendor/salla-embedded-sdk.js'; sc.onload = ok; sc.onerror = bad;
+      document.head.appendChild(sc);
+    });
+    em = window.Salla && window.Salla.embedded;
+    await em.init();
+    const r = await fetch(API + '/api/salla/embedded-login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: em.auth.getToken() || '' })
+    });
+    if (r.status === 401) { embedRefresh(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.token) throw new Error('login');
+    TOKEN = d.token;
+    em.ready();
+    try { em.page.setTitle('Mr10x'); } catch {}
+    document.getElementById('embed-wait').style.display = 'none';
+    showDashboard(d.name);
+    loadAll();
+    // بعد ما يرجع من نافذة قوقل/مايكروسوفت نحدّث الصناديق
+    let last = 0;
+    window.addEventListener('focus', () => { if (TOKEN && Date.now() - last > 3000) { last = Date.now(); loadAll(); } });
+  } catch {
+    try { if (em) em.ready(); } catch {}
+    embedFail('تعذّر فتح Mr10x من داخل سلة');
+  }
+}
+
 // ── Init ──
-if (TOKEN) {
+if (EMBED) {
+  bootEmbedded();
+} else if (TOKEN) {
   apiFetch('/api/me').then(async r => {
     if (r.ok) {
       const me = await r.json();
-      localStorage.setItem('mr10x_name', me.name || '');
+      LS.setItem('mr10x_name', me.name || '');
       showDashboard(me.name);
       loadAll();
     } else {
-      localStorage.removeItem('mr10x_token');
-      localStorage.removeItem('mr10x_name');
+      LS.removeItem('mr10x_token');
+      LS.removeItem('mr10x_name');
       TOKEN = null;
     }
   }).catch(() => {});

@@ -1035,6 +1035,9 @@ body {
 .mb-gen-err { color: var(--red); font-size: .78rem; margin-top: 8px; display: none; }
 @media (max-width: 640px) { .mb-gen-row { grid-template-columns: 1fr 1fr; } }
 .mb-left { font-weight: 600; font-size: .74rem; color: var(--muted); margin-inline-start: 8px; }
+.embed-only { display: none !important; }
+body.embed .embed-only { display: grid !important; }
+body.embed .embed-hide { display: none !important; }
 </style>
 </head>
 <body>
@@ -1145,6 +1148,14 @@ body {
 </div>
 
 <!-- ═══════════════════ DASHBOARD ═══════════════════ -->
+<!-- داخل لوحة سلة: انتظار / خطأ -->
+<div id="embed-wait" style="display:none;position:fixed;inset:0;align-items:center;justify-content:center;flex-direction:column;text-align:center;padding:24px;color:var(--muted);font-size:14px">جاري فتح Mr10x…</div>
+<!-- نافذة قوقل/مايكروسوفت خلصت وما فيه جلسة هنا -->
+<div id="oauth-done" style="display:none;position:fixed;inset:0;z-index:3000;background:var(--bg,#0e0e12);align-items:center;justify-content:center;flex-direction:column;text-align:center;padding:24px">
+  <div id="oauth-done-title" style="font-size:22px;font-weight:900;margin-bottom:10px"></div>
+  <div id="oauth-done-text" style="color:var(--muted);font-size:14px;margin-bottom:18px"></div>
+  <div style="display:flex;gap:8px"><button class="btn-sm accent" onclick="window.close()">قفل الصفحة</button><button class="btn-sm" onclick="document.getElementById('oauth-done').style.display='none'">دخول اللوحة</button></div>
+</div>
 <div id="dashboard-screen">
 
   <!-- Topbar -->
@@ -1157,7 +1168,7 @@ body {
         <div class="user-avatar" id="user-avatar-initials">؟</div>
         <span id="topbar-username"></span>
       </div>
-      <button class="btn-logout" onclick="logout()">خروج</button>
+      <button class="btn-logout embed-hide" onclick="logout()">خروج</button>
     </div>
   </div>
 
@@ -1183,8 +1194,14 @@ body {
   <!-- Content -->
   <div class="dash-content">
 
+    <!-- داخل سلة: الخطوات تخص متجر سلة -->
+    <div class="steps embed-only">
+      <div class="step"><i>1</i><div><b>اربط إيميل أو ولّد إيميل</b><small>قوقل، أوت لوك، أو إيميل عشوائي</small></div></div>
+      <div class="step"><i>2</i><div><b>اضغط «ربط سلة» واختر المنتج</b><small>وحط باسورد الحساب</small></div></div>
+      <div class="step"><i>3</i><div><b>خلاص</b><small>كل طلب مدفوع يوصل رابطه للزبون تلقائي</small></div></div>
+    </div>
     <!-- Steps -->
-    <div class="steps">
+    <div class="steps embed-hide">
       <div class="step"><i>1</i><div><b>اربط إيميل</b><small>Gmail أو Outlook</small></div></div>
       <div class="step"><i>2</i><div><b>اضغط على الإيميل وولّد الروابط</b><small>كم رابط تبي؟ وخلاص</small></div></div>
       <div class="step"><i>3</i><div><b>أرسل الرابط للزبون</b><small>والكود يوصله لحاله</small></div></div>
@@ -1338,19 +1355,15 @@ body {
     <div class="modal-body imap-body">
       <div class="modal-hint">مع كل طلب مدفوع في متجرك بسلة، رابط الكود يوصل لزبونك تلقائياً بالإيميل وفي ملاحظات الطلب. وتقدر تكمل تولّد الروابط يدوي من هنا مثل قبل.</div>
       <div class="own-step">
-        <div class="own-step-h"><span class="own-n">١</span> ثبّت تطبيق Mr10x من متجر تطبيقات سلة</div>
+        <div class="own-step-h"><span class="own-n">١</span> متجرك في سلة</div>
         <div class="modal-hint" id="salla-store-state">جاري التحميل…</div>
       </div>
-      <div class="own-step">
-        <div class="own-step-h"><span class="own-n">٢</span> اربط المتجر بحسابك</div>
-        <div class="modal-hint">اضغط الزر، وانسخ الكود، والصقه في إعدادات تطبيق Mr10x داخل سلة. الكود يشتغل ساعة ومرة وحدة.</div>
-        <button class="btn-sm accent" style="margin-top:8px" onclick="sallaCode()">طلّع كود الربط</button>
-        <div class="own-code" id="salla-code" style="display:none;margin-top:8px"></div>
-      </div>
-      <div class="own-step">
-        <div class="own-step-h"><span class="own-n">٣</span> اربط منتجاتك بالصناديق</div>
-        <div class="modal-field" style="margin-top:8px"><label>رقم المنتج في سلة</label><input type="text" id="salla-pid" dir="ltr" inputmode="numeric" placeholder="مثلاً: 728473534"></div>
-        <div class="modal-field"><label>الصندوق</label><select id="salla-mb"></select></div>
+      <div class="own-step" id="salla-map" style="display:none">
+        <div class="own-step-h"><span class="own-n">٢</span> اربط منتجاتك بالإيميلات</div>
+        <div class="modal-hint" id="salla-nomb" style="display:none">ما عندك إيميل مربوط للحين. اقفل النافذة واضغط «إضافة صندوق» أول، وبعدها ارجع هنا.</div>
+        <div class="modal-field" style="margin-top:8px"><label>المنتج في متجرك</label><select id="salla-pick"></select></div>
+        <div class="modal-field" id="salla-pid-wrap" style="display:none"><label>رقم المنتج في سلة</label><input type="text" id="salla-pid" dir="ltr" inputmode="numeric" placeholder="مثلاً: 728473534"></div>
+        <div class="modal-field"><label>الإيميل اللي توصله الأكواد</label><select id="salla-mb"></select></div>
         <div class="modal-field"><label>اسم المنتج</label><input type="text" id="salla-label" placeholder="مثلاً: ChatGPT شهر"></div>
         <div class="modal-field"><label>إيميل الحساب</label><input type="email" id="salla-acc" dir="ltr"></div>
         <div class="modal-field"><label>باسورد الحساب <span style="color:#f87171">*</span></label><input type="text" id="salla-pass" dir="ltr" autocomplete="off"></div>
