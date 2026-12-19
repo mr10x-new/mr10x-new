@@ -6,6 +6,9 @@
 //  2. The merchant links the Salla store to their Mr10x account with a one-time connect code shown in
 //     the Mr10x dashboard and typed into the app's settings inside Salla (app.settings.updated). The
 //     code proves the same person controls both accounts; nothing is linked by e-mail guesswork.
+//     Since the embedded page: a merchant who opens the app inside the Salla dashboard gets an Mr10x
+//     account made for that store automatically (see introspectEmbeddedToken / ensureSallaSeller),
+//     so the code is only needed to attach a store to an account that already existed.
 //  3. In the Mr10x dashboard the merchant maps a Salla product to a mailbox (with the account e-mail
 //     and password the customer will see).
 //  4. On a paid order containing a mapped product, Mr10x makes one link per unit and sends it to the
@@ -14,12 +17,19 @@
 // Every webhook is verified with HMAC-SHA256 of the raw body (header x-salla-signature) using
 // SALLA_WEBHOOK_SECRET. Configuration (Railway, set by the owner): SALLA_CLIENT_ID,
 // SALLA_CLIENT_SECRET, SALLA_WEBHOOK_SECRET.
-import { createHmac, timingSafeEqual, randomBytes } from 'node:crypto';
+import { createHmac, timingSafeEqual, randomBytes, randomUUID } from 'node:crypto';
 import { encryptPassword, decryptPassword } from './crypto-utils.js';
 
 const API = 'https://api.salla.dev/admin/v2';
 const TOKEN_URL = 'https://accounts.salla.sa/oauth2/token';
+const INTROSPECT_URL = 'https://api.salla.dev/exchange-authority/v1/introspect';
 const CODE_TTL_SEC = 60 * 60;
+// Accounts made for a Salla store have no usable e-mail or password: the only way in is the embedded page.
+const SALLA_EMAIL_DOMAIN = 'stores.mr10x.invalid';
+const SALLA_NO_PASSWORD = 'salla-embedded-login-only';
+export const sallaSellerEmail = merchant => `salla-${merchant}@${SALLA_EMAIL_DOMAIN}`;
+/** The app's public id in the Salla Partners portal (sent as S-Source when verifying embedded tokens). */
+export const sallaAppId = () => String(process.env.SALLA_APP_ID || '706485195');
 // Orders in these states are not paid yet; we wait for a later status update.
 const UNPAID = new Set(['payment_pending', 'pending_payment', 'awaiting_payment', 'canceled', 'cancelled', 'refunded', 'restored']);
 
@@ -70,6 +80,60 @@ export function verifySallaSignature(rawBody, signature, secret = process.env.SA
   let got;
   try { got = Buffer.from(signature.trim(), 'hex'); } catch { return false; }
   return got.length === want.length && timingSafeEqual(got, want);
+}
+
+/**
+ * Verify the short-lived token Salla puts in the embedded page URL, server to server.
+ * Salla answers only for tokens issued to this app (S-Source), so a valid answer proves which store
+ * is looking at the page. Returns { merchant } or null — never throws.
+ */
+export async function introspectEmbeddedToken(token, fetchImpl = fetch) {
+  if (typeof token !== 'string' || token.length < 8 || token.length > 4096) return null;
+  let j;
+  try {
+    const r = await fetchImpl(INTROSPECT_URL, {
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000),
+      headers: { 'content-type': 'application/json', accept: 'application/json', 'S-Source': sallaAppId() },
+      body: JSON.stringify({ token }),
+    });
+    if (!r.ok) return null;
+    j = await r.json();
+  } catch { return null; }
+  const d = j?.data;
+  if (j?.success !== true || !d || typeof d !== 'object') return null;
+  const merchant = String(d.merchant_id ?? '');
+  if (!/^\d{1,20}$/.test(merchant)) return null;
+  if (d.exp !== undefined && d.exp !== null) {
+    const exp = typeof d.exp === 'number' ? (d.exp < 1e12 ? d.exp * 1000 : d.exp) : Date.parse(String(d.exp));
+    if (!(exp > Date.now())) return null;
+  }
+  return { merchant };
+}
+
+/**
+ * The Mr10x account of a Salla store. A store already attached to an account keeps it; otherwise an
+ * account is made for the store (active, standard free trial, no journey e-mails, no password login).
+ */
+export function ensureSallaSeller(db, merchant) {
+  return db.transaction(() => {
+    const store = db.prepare('SELECT seller_id FROM salla_stores WHERE merchant_id = ?').get(merchant);
+    if (store?.seller_id && db.prepare('SELECT 1 FROM sellers WHERE id = ?').get(store.seller_id)) {
+      db.prepare("UPDATE salla_stores SET status = 'installed' WHERE merchant_id = ?").run(merchant);
+      return { sellerId: store.seller_id, created: false };
+    }
+    const email = sallaSellerEmail(merchant);
+    let sellerId = db.prepare('SELECT id FROM sellers WHERE email = ?').get(email)?.id;
+    const created = !sellerId;
+    if (created) {
+      sellerId = randomUUID();
+      db.prepare(`INSERT INTO sellers (id, name, email, password, salt, phone, status, plan_type, api_token)
+                  VALUES (?, ?, ?, ?, NULL, '', 'active', 'plan2', ?)`).run(sellerId, `متجر سلة ${merchant}`, email, SALLA_NO_PASSWORD, randomUUID());
+      db.prepare('UPDATE sellers SET email_opt_out = 1 WHERE id = ?').run(sellerId);
+    }
+    db.prepare(`INSERT INTO salla_stores (merchant_id, seller_id, status) VALUES (?, ?, 'installed')
+                ON CONFLICT(merchant_id) DO UPDATE SET seller_id = excluded.seller_id, status = 'installed'`).run(merchant, sellerId);
+    return { sellerId, created };
+  })();
 }
 
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -124,6 +188,30 @@ async function getAccessToken(db, store, fetchImpl) {
   return t.access_token;
 }
 
+/** The store's products (id + name) for the mapping list. Empty when the store gave no token or Salla refuses. */
+export async function listSallaProducts(db, store, fetchImpl = fetch) {
+  const out = [];
+  try {
+    const token = await getAccessToken(db, store, fetchImpl);
+    if (!token) return out;
+    for (let page = 1; page <= 4; page++) {
+      const r = await fetchImpl(`${API}/products?per_page=50&page=${page}`, {
+        redirect: 'manual', signal: AbortSignal.timeout(8000),
+        headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+      });
+      if (!r.ok) break;
+      const j = await r.json();
+      const rows = Array.isArray(j?.data) ? j.data : [];
+      for (const p of rows) {
+        if (p?.id === undefined || p?.id === null || !/^\d{1,20}$/.test(String(p.id))) continue;
+        out.push({ id: String(p.id), name: String(p.name || '').slice(0, 100) });
+      }
+      if (rows.length < 50) break;
+    }
+  } catch { /* best effort */ }
+  return out;
+}
+
 /** Best-effort: add the links as a note on the Salla order. Never throws. */
 async function noteOnOrder(db, store, orderId, text, fetchImpl) {
   try {
@@ -163,6 +251,10 @@ export async function handleSallaEvent(db, payload, deps) {
   }
   if (event === 'app.uninstalled') {
     db.prepare("UPDATE salla_stores SET status = 'uninstalled', access_token = NULL, refresh_token = NULL WHERE merchant_id = ?").run(merchant);
+    // An account that exists only for this store can no longer be reached from Salla: end its sessions.
+    db.prepare(`DELETE FROM sessions WHERE seller_id IN (
+      SELECT st.seller_id FROM salla_stores st JOIN sellers s ON s.id = st.seller_id
+      WHERE st.merchant_id = ? AND s.email = ?)`).run(merchant, sallaSellerEmail(merchant));
     return { ok: true, action: 'uninstalled' };
   }
   if (event === 'app.settings.updated') {

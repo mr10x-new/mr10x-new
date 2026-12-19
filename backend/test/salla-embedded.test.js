@@ -1,0 +1,150 @@
+// Salla embedded page: the dashboard may be framed only at /salla.html and only by Salla; the
+// sign-in trusts nothing from the browser — the store is whatever Salla's introspection says for the
+// token — and each store gets exactly one account that cannot be entered with a password.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { start, stop, api, makeSeller, db } from './helpers.js';
+import { introspectEmbeddedToken, sallaSellerEmail } from '../src/salla.js';
+
+const SECRET = 'salla-test-webhook-secret-123456';
+const realFetch = globalThis.fetch;
+const calls = [];
+// token -> what Salla would answer. Anything else: 401, as Salla does for a token it did not issue.
+const tokens = new Map();
+let catalog = [];
+
+before(async () => {
+  process.env.SALLA_WEBHOOK_SECRET = SECRET;
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (!u.startsWith('https://api.salla.dev/')) return realFetch(url, opts);
+    calls.push({ url: u, headers: opts.headers || {}, body: opts.body });
+    const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    if (u.endsWith('/exchange-authority/v1/introspect')) {
+      const data = tokens.get(JSON.parse(opts.body).token);
+      return data ? json(200, { status: 200, success: true, data }) : json(401, { status: 401, success: false });
+    }
+    if (u.includes('/admin/v2/products')) return json(200, { data: u.includes('page=1') ? catalog : [] });
+    return json(404, {});
+  };
+  await start();
+});
+after(async () => { globalThis.fetch = realFetch; delete process.env.SALLA_WEBHOOK_SECRET; await stop(); });
+
+const future = () => new Date(Date.now() + 5 * 60_000).toISOString();
+const login = token => api('POST', '/api/salla/embedded-login', { body: { token } });
+const hook = payload => {
+  const body = JSON.stringify(payload);
+  return api('POST', '/api/salla/webhook', { body, headers: { 'Content-Type': 'application/json', 'x-salla-signature': createHmac('sha256', SECRET).update(body).digest('hex') } });
+};
+
+test('only /salla.html may be framed, and only by Salla', async () => {
+  const embedded = await api('GET', '/salla.html');
+  assert.equal(embedded.status, 200);
+  assert.equal(embedded.headers.get('x-frame-options'), null);
+  assert.match(embedded.headers.get('content-security-policy'), /frame-ancestors https:\/\/s\.salla\.sa https:\/\/\*\.salla\.sa$/);
+  assert.equal(embedded.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(embedded.headers.get('cache-control'), 'no-store');
+  for (const path of ['/index.html', '/', '/admin', '/code.html']) {
+    const r = await api('GET', path);
+    assert.equal(r.headers.get('x-frame-options'), 'DENY', path);
+    assert.doesNotMatch(r.headers.get('content-security-policy'), /frame-ancestors/, path);
+  }
+});
+
+test('a token Salla does not confirm opens nothing and creates nothing', async () => {
+  const before = db.prepare('SELECT COUNT(*) n FROM sellers').get().n;
+  assert.equal((await login('em_tok_forged_by_someone')).status, 401);
+  assert.equal((await login('')).status, 401);
+  assert.equal((await api('POST', '/api/salla/embedded-login', { body: {} })).status, 401);
+  assert.equal((await api('POST', '/api/salla/embedded-login', { body: { token: { $ne: 1 } } })).status, 401);
+  tokens.set('em_tok_expired_1', { merchant_id: 880001, user_id: 1, exp: new Date(Date.now() - 1000).toISOString() });
+  assert.equal((await login('em_tok_expired_1')).status, 401);
+  tokens.set('em_tok_no_merchant', { user_id: 1, exp: future() });
+  assert.equal((await login('em_tok_no_merchant')).status, 401);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM sellers').get().n, before);
+  assert.equal(await introspectEmbeddedToken('em_tok_x', async () => { throw new Error('network down'); }), null);
+});
+
+test('the store comes from Salla, not from the request; one account per store', async () => {
+  tokens.set('em_tok_store_a', { merchant_id: 880010, user_id: 7, exp: future() });
+  calls.length = 0;
+  // The browser claims to be another store: ignored.
+  const r1 = await api('POST', '/api/salla/embedded-login', { body: { token: 'em_tok_store_a', merchant_id: 999, merchant: 999 } });
+  assert.equal(r1.status, 200);
+  assert.match(r1.json.token, /^[a-f0-9]{64}$/);
+  assert.equal(calls[0].headers['S-Source'], '706485195');
+  assert.deepEqual(JSON.parse(calls[0].body), { token: 'em_tok_store_a' });
+
+  const store = db.prepare('SELECT * FROM salla_stores WHERE merchant_id = ?').get('880010');
+  assert.equal(store.status, 'installed');
+  assert.equal(db.prepare('SELECT 1 FROM salla_stores WHERE merchant_id = ?').get('999'), undefined);
+  const seller = db.prepare('SELECT * FROM sellers WHERE id = ?').get(store.seller_id);
+  assert.equal(seller.email, sallaSellerEmail('880010'));
+  assert.equal(seller.status, 'active');
+  assert.equal(seller.email_opt_out, 1);
+
+  const me = await api('GET', '/api/me', { token: r1.json.token });
+  assert.equal(me.status, 200);
+  assert.equal(me.json.id, seller.id);
+
+  // Opening the app again is the same account, not a second one.
+  const r2 = await login('em_tok_store_a');
+  assert.equal(r2.status, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM sellers WHERE email = ?').get(seller.email).n, 1);
+  assert.equal((await api('GET', '/api/me', { token: r2.json.token })).json.id, seller.id);
+
+  // Another store never lands in this account.
+  tokens.set('em_tok_store_b', { merchant_id: 880011, user_id: 8, exp: future() });
+  const other = await login('em_tok_store_b');
+  assert.notEqual((await api('GET', '/api/me', { token: other.json.token })).json.id, seller.id);
+});
+
+test('a store account cannot be entered with a password', async () => {
+  tokens.set('em_tok_store_c', { merchant_id: 880020, user_id: 9, exp: future() });
+  assert.equal((await login('em_tok_store_c')).status, 200);
+  const email = sallaSellerEmail('880020');
+  const stored = db.prepare('SELECT password FROM sellers WHERE email = ?').get(email).password;
+  for (const password of [stored, 'salla-embedded-login-only', 'x'])
+    assert.equal((await api('POST', '/api/login', { body: { email, password } })).status, 401, password);
+});
+
+test('a store attached to an existing account opens that account', async () => {
+  const s = await makeSeller();
+  const code = (await api('POST', '/api/salla/connect-code', { token: s.token })).json.code;
+  await hook({ event: 'app.settings.updated', merchant: 880030, data: { settings: { mr10x_connect_code: code } } });
+  tokens.set('em_tok_store_d', { merchant_id: 880030, user_id: 3, exp: future() });
+  const r = await login('em_tok_store_d');
+  assert.equal(r.status, 200);
+  assert.equal((await api('GET', '/api/me', { token: r.json.token })).json.id, s.id);
+  assert.equal(db.prepare('SELECT 1 FROM sellers WHERE email = ?').get(sallaSellerEmail('880030')), undefined);
+});
+
+test('uninstall ends the sessions of a store-only account, not of a linked personal account', async () => {
+  tokens.set('em_tok_store_e', { merchant_id: 880040, user_id: 4, exp: future() });
+  const r = await login('em_tok_store_e');
+  assert.equal((await api('GET', '/api/me', { token: r.json.token })).status, 200);
+  assert.equal((await hook({ event: 'app.uninstalled', merchant: 880040 })).json.action, 'uninstalled');
+  assert.equal((await api('GET', '/api/me', { token: r.json.token })).status, 401);
+
+  const s = await makeSeller();
+  const code = (await api('POST', '/api/salla/connect-code', { token: s.token })).json.code;
+  await hook({ event: 'app.settings.updated', merchant: 880041, data: { settings: { mr10x_connect_code: code } } });
+  await hook({ event: 'app.uninstalled', merchant: 880041 });
+  assert.equal((await api('GET', '/api/me', { token: s.token })).status, 200);
+});
+
+test('catalog: the store\'s own products, nothing for an account with no store, login required', async () => {
+  assert.equal((await api('GET', '/api/salla/catalog')).status, 401);
+  await hook({ event: 'app.store.authorize', merchant: 880050, data: { access_token: 'tok-880050', refresh_token: 'ref', expires: 9999999999 } });
+  tokens.set('em_tok_store_f', { merchant_id: 880050, user_id: 5, exp: future() });
+  const r = await login('em_tok_store_f');
+  catalog = [{ id: 2011550164, name: 'ChatGPT شهر' }, { id: 'not-a-number', name: 'x' }, { name: 'no id' }];
+  calls.length = 0;
+  const c = await api('GET', '/api/salla/catalog', { token: r.json.token });
+  assert.deepEqual(c.json.products, [{ id: '2011550164', name: 'ChatGPT شهر' }]);
+  assert.equal(calls[0].headers.authorization, 'Bearer tok-880050');
+  const stranger = await makeSeller();
+  assert.deepEqual((await api('GET', '/api/salla/catalog', { token: stranger.token })).json.products, []);
+});

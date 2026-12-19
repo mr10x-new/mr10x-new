@@ -14,7 +14,7 @@ import { extractCode } from './extract.js';
 import { storeCodeForMailbox, purgeExpiredCodes } from './codes.js';
 import { parseTotpInput, packTotp, storeCurrentTotp } from './totp.js';
 import { assistantReady, askAssistant, WHATSAPP } from './assistant.js';
-import { initSallaSchema, sallaReady, verifySallaSignature, newConnectCode, handleSallaEvent } from './salla.js';
+import { initSallaSchema, sallaReady, verifySallaSignature, newConnectCode, handleSallaEvent, introspectEmbeddedToken, ensureSallaSeller, listSallaProducts } from './salla.js';
 import { ownMailDomain, ownMailReady, isOwnMailAddress, newOwnMailAddress, inboundAuthorized, deliverOwnMail, purgeOwnMail } from './ownmail.js';
 import {
   gmailEnabled, makeOAuthState, parseOAuthState,
@@ -91,6 +91,16 @@ app.use((req, res, next) => {
 app.get('/landing.html', (req, res) => res.redirect(301, '/'));
 app.get('/', (req, res) => {
   res.sendFile(join(__dirname, '../../frontend/landing.html'));
+});
+
+// سلة: صفحة اللوحة داخل لوحة تحكم سلة (iframe). هذي الصفحة الوحيدة اللي يُسمح بتضمينها، ومن سلة فقط؛
+// كل الصفحات الثانية تبقى X-Frame-Options: DENY. الرابط يحمل رمز سلة القصير فما نرسله كـ Referer ولا نخزّن الصفحة.
+app.get('/salla.html', (req, res) => {
+  res.removeHeader('X-Frame-Options');
+  res.setHeader('Content-Security-Policy', res.getHeader('Content-Security-Policy') + '; frame-ancestors https://s.salla.sa https://*.salla.sa');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(join(__dirname, '../../frontend/index.html'));
 });
 
 app.get('/admin', (req, res) => {
@@ -1486,6 +1496,26 @@ app.post('/api/salla/webhook', async (req, res) => {
     console.error('[salla]', e.message);
     res.status(500).json({ error: 'failed' });
   }
+});
+
+// الدخول من داخل سلة: نتحقق من رمز سلة القصير عند سلة نفسها (سيرفر لسيرفر)، وبعدها نفتح جلسة لحساب المتجر.
+// الرمز من المتصفح ما نثق فيه لحاله، ولا ناخذ رقم المتجر من الطلب.
+app.post('/api/salla/embedded-login', async (req, res) => {
+  if (!rateLimit(`salla-embed:${req.ip}`, 30, 60_000)) return res.status(429).json({ error: 'Too many requests' });
+  if (!sallaReady()) return res.status(503).json({ error: 'unavailable' });
+  const who = await introspectEmbeddedToken(req.body?.token);
+  if (!who) return res.status(401).json({ error: 'invalid_token' });
+  const { sellerId } = ensureSallaSeller(db, who.merchant);
+  const seller = db.prepare('SELECT name, status FROM sellers WHERE id = ?').get(sellerId);
+  if (!seller || seller.status !== 'active') return res.status(403).json({ error: 'account_inactive' });
+  res.json({ token: createSellerSession(sellerId), name: seller.name });
+});
+
+// منتجات المتجر من سلة، عشان التاجر يختار من قائمة بدل ما يكتب رقم المنتج
+app.get('/api/salla/catalog', authMiddleware, async (req, res) => {
+  if (!rateLimit(`salla-catalog:${req.seller.id}`, 20, 60_000)) return res.status(429).json({ error: 'rate_limited' });
+  const store = db.prepare("SELECT * FROM salla_stores WHERE seller_id = ? AND status = 'installed' LIMIT 1").get(req.seller.id);
+  res.json({ products: store ? await listSallaProducts(db, store) : [] });
 });
 
 app.get('/api/salla/status', authMiddleware, (req, res) => {
