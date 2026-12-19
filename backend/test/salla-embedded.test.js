@@ -18,7 +18,7 @@ before(async () => {
   process.env.SALLA_WEBHOOK_SECRET = SECRET;
   globalThis.fetch = async (url, opts = {}) => {
     const u = String(url);
-    if (!u.startsWith('https://api.salla.dev/')) return realFetch(url, opts);
+    if (!u.startsWith('https://api.salla.dev/') && !u.startsWith('https://relay.example.workers.dev/')) return realFetch(url, opts);
     calls.push({ url: u, headers: opts.headers || {}, body: opts.body });
     const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
     if (u.endsWith('/exchange-authority/v1/introspect')) {
@@ -188,4 +188,30 @@ test('a paid order adds the links as a note on the Salla order, in the field Sal
   const ib = JSON.parse(item[0].body);
   assert.deepEqual(Object.keys(ib), ['code']);
   assert.match(ib.code, /^https?:\/\/[^ ]+\/code\.html\?t=[a-f0-9]+$/);
+});
+
+test('with SALLA_PROXY_URL, every Salla call goes through the relay (and a bad value is ignored)', async () => {
+  await hook({ event: 'app.store.authorize', merchant: 880070, data: { access_token: 'tok-880070', refresh_token: 'ref', expires: 9999999999 } });
+  tokens.set('em_tok_store_h', { merchant_id: 880070, user_id: 7, exp: future() });
+  try {
+    process.env.SALLA_PROXY_URL = 'https://relay.example.workers.dev/';
+    calls.length = 0;
+    const r = await login('em_tok_store_h');
+    assert.equal(r.status, 200);
+    assert.equal(calls[0].url, 'https://relay.example.workers.dev/api/exchange-authority/v1/introspect');
+    assert.equal(calls[0].headers['S-Source'], '706485195');
+    catalog = [{ id: 1, name: 'x' }];
+    calls.length = 0;
+    await api('GET', '/api/salla/catalog', { token: r.json.token });
+    assert.ok(calls.length > 0);
+    for (const c of calls) assert.ok(c.url.startsWith('https://relay.example.workers.dev/api/admin/v2/'), c.url);
+
+    // Not https or with a path: ignored, calls go to Salla directly.
+    for (const bad of ['http://relay.example.workers.dev', 'https://relay.example.workers.dev/x', 'javascript:alert(1)']) {
+      process.env.SALLA_PROXY_URL = bad;
+      calls.length = 0;
+      await login('em_tok_store_h');
+      assert.equal(calls[0].url, 'https://api.salla.dev/exchange-authority/v1/introspect', bad);
+    }
+  } finally { delete process.env.SALLA_PROXY_URL; }
 });
