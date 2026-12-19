@@ -221,8 +221,10 @@ async function noteOnOrder(db, store, orderId, text, fetchImpl) {
     const r = await fetchImpl(`${API}/orders/${encodeURIComponent(orderId)}/histories`, {
       method: 'POST', redirect: 'manual',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ comment: text, notify: true }),
+      // Salla's "Create Order History" takes exactly one field: note
+      body: JSON.stringify({ note: text }),
     });
+    if (!r.ok) console.warn('[salla] order note refused:', r.status);
     return r.ok;
   } catch { return false; }
 }
