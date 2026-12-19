@@ -20,9 +20,16 @@
 import { createHmac, timingSafeEqual, randomBytes, randomUUID } from 'node:crypto';
 import { encryptPassword, decryptPassword } from './crypto-utils.js';
 
-const API = 'https://api.salla.dev/admin/v2';
-const TOKEN_URL = 'https://accounts.salla.sa/oauth2/token';
-const INTROSPECT_URL = 'https://api.salla.dev/exchange-authority/v1/introspect';
+// Salla checks where its API is called from (the app's access policy). Railway's outbound address
+// changes, so in production the calls go through a Cloudflare Worker (docs/salla-proxy-worker.js)
+// whose network is the one registered at Salla. Without SALLA_PROXY_URL they go to Salla directly.
+const proxy = () => {
+  const u = String(process.env.SALLA_PROXY_URL || '').trim().replace(/\/+$/, '');
+  return /^https:\/\/[a-z0-9.-]+$/i.test(u) ? u : '';
+};
+const apiBase = () => (proxy() ? `${proxy()}/api` : 'https://api.salla.dev') + '/admin/v2';
+const tokenUrl = () => proxy() ? `${proxy()}/accounts/oauth2/token` : 'https://accounts.salla.sa/oauth2/token';
+const introspectUrl = () => (proxy() ? `${proxy()}/api` : 'https://api.salla.dev') + '/exchange-authority/v1/introspect';
 const CODE_TTL_SEC = 60 * 60;
 // Accounts made for a Salla store have no usable e-mail or password: the only way in is the embedded page.
 const SALLA_EMAIL_DOMAIN = 'stores.mr10x.invalid';
@@ -92,7 +99,7 @@ export async function introspectEmbeddedToken(token, fetchImpl = fetch) {
   if (typeof token !== 'string' || token.length < 8 || token.length > 16384) return null;
   let j;
   try {
-    const r = await fetchImpl(INTROSPECT_URL, {
+    const r = await fetchImpl(introspectUrl(), {
       method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000),
       headers: { 'content-type': 'application/json', accept: 'application/json', 'S-Source': sallaAppId() },
       body: JSON.stringify({ token }),
@@ -181,7 +188,7 @@ async function getAccessToken(db, store, fetchImpl) {
     grant_type: 'refresh_token', refresh_token: decryptPassword(store.refresh_token),
     client_id: process.env.SALLA_CLIENT_ID, client_secret: process.env.SALLA_CLIENT_SECRET,
   });
-  const r = await fetchImpl(TOKEN_URL, { method: 'POST', redirect: 'manual', body, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+  const r = await fetchImpl(tokenUrl(), { method: 'POST', redirect: 'manual', body, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
   if (!r.ok) return null;
   const t = await r.json();
   if (!t.access_token) return null;
@@ -198,7 +205,7 @@ export async function listSallaProducts(db, store, fetchImpl = fetch) {
     const token = await getAccessToken(db, store, fetchImpl);
     if (!token) return out;
     for (let page = 1; page <= 4; page++) {
-      const r = await fetchImpl(`${API}/products?per_page=50&page=${page}`, {
+      const r = await fetchImpl(`${apiBase()}/products?per_page=50&page=${page}`, {
         redirect: 'manual', signal: AbortSignal.timeout(8000),
         headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       });
@@ -224,7 +231,7 @@ async function attachToOrderItem(db, store, itemId, code, fetchImpl) {
   try {
     const token = await getAccessToken(db, store, fetchImpl);
     if (!token) return false;
-    const r = await fetchImpl(`${API}/orders/items/${encodeURIComponent(itemId)}/digital`, {
+    const r = await fetchImpl(`${apiBase()}/orders/items/${encodeURIComponent(itemId)}/digital`, {
       method: 'POST', redirect: 'manual',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ code }),
@@ -238,7 +245,7 @@ async function noteOnOrder(db, store, orderId, text, fetchImpl) {
   try {
     const token = await getAccessToken(db, store, fetchImpl);
     if (!token) return false;
-    const r = await fetchImpl(`${API}/orders/${encodeURIComponent(orderId)}/histories`, {
+    const r = await fetchImpl(`${apiBase()}/orders/${encodeURIComponent(orderId)}/histories`, {
       method: 'POST', redirect: 'manual',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       // Salla's "Create Order History" takes exactly one field: note
