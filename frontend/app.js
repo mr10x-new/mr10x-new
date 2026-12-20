@@ -770,7 +770,11 @@ async function loadSalla() {
         <div class="modal-hint" style="padding:0;background:none;border:0;margin:2px 0 0">${a.used} ${a.capacity ? 'من ' + a.capacity : '(بدون حد)'} مستخدم</div></div>
         <div style="display:flex;gap:6px;align-items:center">${badge}<button class="btn-sm danger" onclick="sallaDelProduct('${a.id}')">حذف</button></div></div>`;
     }
-    if (!current) html += '<div class="modal-hint" style="margin-top:8px;color:#f87171">كل الحسابات امتلأت. أضف حساب ثاني عشان الطلبات الجاية تاخذ روابط.</div>';
+    if (!current) html += '<div class="modal-hint" style="margin-top:8px;color:#f87171">كل الحسابات امتلأت. أضف حساب ثاني، والعملاء اللي ينتظرون يوصلهم رابطهم تلقائي.</div>';
+    else if (accs.every(a => a.capacity)) {
+      const left = accs.reduce((n, a) => n + Math.max(0, a.capacity - a.used), 0);
+      if (left <= 5) html += `<div class="modal-hint" style="margin-top:8px;color:#fbbf24">⚠️ باقي ${left} ${left === 1 ? 'مكان' : 'أماكن'} بس في حسابات هذا المنتج. أضف حساب ثاني قبل ما تمتلئ.</div>`;
+    }
     html += '</div>';
   }
   document.getElementById('salla-products').innerHTML = html;

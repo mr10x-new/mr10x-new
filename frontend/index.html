@@ -1038,6 +1038,9 @@ body {
 .embed-only { display: none !important; }
 body.embed .embed-only { display: grid !important; }
 body.embed .embed-hide { display: none !important; }
+.embed-only-block { display: none !important; }
+body.embed .embed-only-block { display: block !important; }
+body.embed .mb-links .mb-gen { display: none !important; }
 
 /* ── نوافذ اللوحة: أكبر وأرتب (كل النوافذ، في الموقع وداخل سلة) ── */
 .modal { max-width: 560px; border-radius: 20px; }
@@ -1403,8 +1406,9 @@ body.embed .embed-hide { display: none !important; }
       <button class="modal-close" onclick="closeModal('salla-modal')">✕</button>
     </div>
     <div class="modal-body imap-body">
-      <div class="modal-hint">مع كل طلب مدفوع في متجرك بسلة، رابط الكود يوصل لزبونك تلقائياً بالإيميل وفي ملاحظات الطلب. وتقدر تكمل تولّد الروابط يدوي من هنا مثل قبل.</div>
-      <div class="own-step">
+      <div class="modal-hint">مع كل طلب مدفوع في متجرك بسلة، رابط الكود ينضاف تلقائياً داخل طلب العميل ويوصله بالإيميل.</div>
+      <div class="modal-hint" style="border-color:rgba(251,191,36,.4)">💡 خلّ المنتج في سلة <b>«خدمة حسب الطلب»</b> و<b>«كمية لا محدودة»</b>. Mr10x يوزّع العملاء على حساباتك، وكل ما امتلأ حساب ينتقل للي بعده.</div>
+      <div class="own-step embed-hide">
         <div class="own-step-h"><span class="own-n">١</span> متجرك في سلة</div>
         <div class="modal-hint" id="salla-store-state">جاري التحميل…</div>
       </div>
@@ -1458,7 +1462,11 @@ body.embed .embed-hide { display: none !important; }
         <div class="own-step-h"><span class="own-n">٢</span> سوّ حسابك في البرنامج بهالإيميل</div>
         <div class="modal-hint">روح لـ <b dir="ltr">ChatGPT</b> أو <b dir="ltr">Claude</b> أو أي اشتراك، وسجّل بهالإيميل واختر كلمة سر. <b style="color:var(--accent)">كود التفعيل يطلع لك تحت ⬇</b></div>
       </div>
-      <div class="own-step mb-gen" id="own-gen">
+      <div class="own-step embed-only-block">
+        <div class="own-step-h"><span class="own-n">٣</span> ارجع واضغط «ربط سلة»</div>
+        <div class="modal-hint">اختر منتجك، واختر هالإيميل كإيميل الحساب، واكتب الباسورد وحد المستخدمين. والباقي تلقائي.</div>
+      </div>
+      <div class="own-step mb-gen embed-hide" id="own-gen">
         <div class="own-step-h"><span class="own-n">٣</span> حط باسورد البرنامج وولّد الروابط</div>
         <input type="hidden" data-f="email" id="own-gen-email">
         <div class="modal-field" style="margin-top:8px"><label>اسم البرنامج</label><input type="text" data-f="label" placeholder="مثلاً: ChatGPT"></div>
