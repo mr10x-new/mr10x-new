@@ -61,3 +61,20 @@ test('renewal extends; cancelling keeps the paid month; expiry ends it', async (
   await send(sub('9004', 'app.subscription.expired', 60));
   assert.ok(expiry('9004').e <= now + 5);
 });
+
+test('Salla free trial: the store gets the full service for the trial days, and it ends with the trial', async () => {
+  const r = await send({ event: 'app.trial.started', merchant: '9010', created_at: new Date().toISOString(),
+    data: { app_type: 'app', plan_type: 'recurring', start_date: ymd(0), end_date: ymd(7), price: 0 } });
+  assert.equal(r.json.action, 'trial_started');
+  assert.equal(expiry('9010').e, sallaEndDate(ymd(7)));
+  // A trial cannot grant more than a month, whatever the payload says.
+  await send({ event: 'app.trial.started', merchant: '9011', data: { start_date: ymd(0), end_date: ymd(400) } });
+  assert.ok(expiry('9011').e <= Math.floor(Date.now() / 1000) + 31 * 86400 + 5);
+  // Paying during the trial extends; the trial's end then leaves the paid month alone.
+  await send(sub('9010', 'app.subscription.started', 37));
+  await send({ event: 'app.trial.expired', merchant: '9010', data: { start_date: ymd(-7), end_date: ymd(7) } });
+  assert.equal(expiry('9010').e, sallaEndDate(ymd(37)));
+  // Without paying, the trial's end stops the service.
+  await send({ event: 'app.trial.expired', merchant: '9011', data: { end_date: ymd(400) } });
+  assert.ok(expiry('9011').e <= Math.floor(Date.now() / 1000) + 5);
+});

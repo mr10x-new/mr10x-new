@@ -14,7 +14,7 @@ import { extractCode } from './extract.js';
 import { storeCodeForMailbox, purgeExpiredCodes } from './codes.js';
 import { parseTotpInput, packTotp, storeCurrentTotp } from './totp.js';
 import { assistantReady, askAssistant, WHATSAPP } from './assistant.js';
-import { initSallaSchema, sallaReady, verifySallaSignature, newConnectCode, handleSallaEvent, introspectEmbeddedToken, ensureSallaSeller, listSallaProducts } from './salla.js';
+import { initSallaSchema, sallaReady, verifySallaSignature, newConnectCode, handleSallaEvent, fulfilPendingSalla, introspectEmbeddedToken, ensureSallaSeller, listSallaProducts } from './salla.js';
 import { ownMailDomain, ownMailReady, isOwnMailAddress, newOwnMailAddress, inboundAuthorized, deliverOwnMail, purgeOwnMail } from './ownmail.js';
 import {
   gmailEnabled, makeOAuthState, parseOAuthState,
@@ -842,7 +842,7 @@ app.post('/api/logout', authMiddleware, (req, res) => {
 
 // GET /api/me — بيانات الحساب الحالي
 app.get('/api/me', authMiddleware, (req, res) => {
-  const seller = db.prepare('SELECT id, name, email, phone, status, created_at, subscription_expires_at, plan_type FROM sellers WHERE id = ?').get(req.seller.id);
+  const seller = db.prepare('SELECT id, name, email, phone, status, created_at, subscription_expires_at, plan_type, support_phone FROM sellers WHERE id = ?').get(req.seller.id);
   // احسب الأيام المتبقية من subscription_expires_at وأضفها للاستجابة
   // null = اشتراك غير محدود (لا تاريخ انتهاء)، 0 = منتهي
   const now = Math.floor(Date.now() / 1000);
@@ -867,6 +867,15 @@ app.get('/api/me', authMiddleware, (req, res) => {
     trial_links_left = Math.max(0, TRIAL_LINK_LIMIT - trial_links_used);
   }
   res.json({ ...seller, subscription_days_left, free_trial_days_left, trial_links_left, trial_links_used, trial_link_limit: TRIAL_LINK_LIMIT, plan: seller.plan_type });
+});
+
+// PUT /api/me/support-phone — the number customers see on the code page ('' removes it)
+app.put('/api/me/support-phone', authMiddleware, (req, res) => {
+  const raw = String(req.body?.support_phone ?? '').replace(/[\s\-()]/g, '').replace(/^\+/, '').replace(/^00/, '');
+  const phone = raw.startsWith('05') && raw.length === 10 ? '966' + raw.slice(1) : raw;
+  if (phone && !/^\d{8,15}$/.test(phone)) return res.status(400).json({ error: 'bad_phone', message: 'اكتب رقم صحيح، مثل 9665XXXXXXXX' });
+  db.prepare('UPDATE sellers SET support_phone = ? WHERE id = ?').run(phone, req.seller.id);
+  res.json({ ok: true, support_phone: phone });
 });
 
 // ─── Admin API ────────────────────────────────────────────────────────────────
@@ -1476,21 +1485,26 @@ app.post('/api/slots', authMiddleware, (req, res) => {
 initSallaSchema(db);
 const SALLA_BASE_URL = process.env.BASE_URL || 'https://mr10x.co';
 
+// What the Salla order handling needs from the app: link creation (with the seller's plan rules) and mail.
+function sallaDeps() {
+  return {
+    baseUrl: SALLA_BASE_URL, sendEmail,
+    createSlots: (sellerId, opts) => {
+      const seller = db.prepare('SELECT * FROM sellers WHERE id = ?').get(sellerId);
+      if (!seller || seller.status !== 'active') return { created: [] };
+      const r2 = createSlotsFor(seller, opts);
+      return r2.created ? r2 : { created: [] };
+    },
+  };
+}
+
 app.post('/api/salla/webhook', async (req, res) => {
   if (!rateLimit('salla-webhook', 1200, 60_000)) return res.status(429).json({ error: 'Too many requests' });
   if (!sallaReady() || !verifySallaSignature(req.body, req.headers['x-salla-signature'])) return res.status(401).json({ error: 'unauthorized' });
   let payload;
   try { payload = JSON.parse(req.body.toString('utf8')); } catch { return res.status(400).json({ error: 'bad_json' }); }
   try {
-    const r = await handleSallaEvent(db, payload, {
-      baseUrl: SALLA_BASE_URL, sendEmail,
-      createSlots: (sellerId, opts) => {
-        const seller = db.prepare('SELECT * FROM sellers WHERE id = ?').get(sellerId);
-        if (!seller || seller.status !== 'active') return { created: [] };
-        const r2 = createSlotsFor(seller, opts);
-        return r2.created ? r2 : { created: [] };
-      },
-    });
+    const r = await handleSallaEvent(db, payload, sallaDeps());
     res.json({ ok: true, action: r.action });
   } catch (e) {
     console.error('[salla]', e.message);
@@ -1530,7 +1544,7 @@ app.post('/api/salla/connect-code', authMiddleware, (req, res) => {
   res.json(newConnectCode(db, req.seller.id));
 });
 
-app.post('/api/salla/products', authMiddleware, (req, res) => {
+app.post('/api/salla/products', authMiddleware, async (req, res) => {
   const b = req.body || {};
   const salla_product_id = str(b.salla_product_id, 32).trim(), mailbox_id = str(b.mailbox_id, 64);
   if (!/^\d{1,20}$/.test(salla_product_id)) return res.status(400).json({ error: 'bad_product', message: 'رقم المنتج في سلة لازم يكون أرقام بس.' });
@@ -1545,7 +1559,11 @@ app.post('/api/salla/products', authMiddleware, (req, res) => {
   db.prepare(`INSERT INTO salla_accounts (id, seller_id, salla_product_id, mailbox_id, label, account_email, account_password, capacity, position)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(randomUUID(), req.seller.id, salla_product_id, mailbox_id, str(b.label, 100), str(b.account_email, 254).trim(), encryptPassword(pass), capacity, position);
-  res.json({ ok: true });
+  // Customers who paid while this product's accounts were full get their links now.
+  let pending = { served: 0, still: 0 };
+  try { pending = await fulfilPendingSalla(db, req.seller.id, salla_product_id, sallaDeps()); }
+  catch (e) { console.error('[salla] pending', e.message); }
+  res.json({ ok: true, pending_served: pending.served, pending_left: pending.still });
 });
 
 app.delete('/api/salla/products/:id', authMiddleware, (req, res) => {
@@ -1599,6 +1617,13 @@ app.delete('/api/slots/:id', authMiddleware, (req, res) => {
   res.json({ ok: true });
 });
 
+// One code per link: the customer opens the link once at sign-in; the store renews it if needed.
+const CODE_ATTEMPTS = 1;
+// The store's own support number, shown on the customer page only when the store entered one.
+function storeSupportPhone(sellerId) {
+  return db.prepare('SELECT support_phone FROM sellers WHERE id = ?').get(sellerId)?.support_phone || '';
+}
+
 // ─── Customer endpoint (public) ───────────────────────────────────────────────
 // GET /api/slot/:token — F-08: rate limited (10 req/min per IP)
 app.get('/api/slot/:token', (req, res) => {
@@ -1622,7 +1647,8 @@ app.get('/api/slot/:token', (req, res) => {
     label: slot.label,
     account_email: slot.account_email || '',
     account_password: rawPass,
-    attempts_left: Math.max(0, 2 - (slot.code_attempts || 0))
+    attempts_left: Math.max(0, CODE_ATTEMPTS - (slot.code_attempts || 0)),
+    support_phone: storeSupportPhone(slot.seller_id)
   });
 });
 
@@ -1647,7 +1673,7 @@ app.get('/api/code/:token', async (req, res) => {
     ? (slot.account_password_encrypted ? decryptPassword(slot.account_password) : slot.account_password)
     : '';
   const attempts = slot.code_attempts || 0;
-  if (attempts < 2) {
+  if (attempts < CODE_ATTEMPTS) {
     // تيمب ميل: قراءة فورية (بحد أقصى 6 ثواني) قبل ما نجيب آخر كود — لا تغيّر شكل الرد
     markTempHot(slot.mailbox_id);
     const tmb = db.prepare('SELECT * FROM mailboxes WHERE id = ? AND temp_service IS NOT NULL').get(slot.mailbox_id);
@@ -1656,7 +1682,7 @@ app.get('/api/code/:token', async (req, res) => {
     const totpBox = db.prepare('SELECT id, totp_secret FROM mailboxes WHERE id = ? AND totp_secret IS NOT NULL').get(slot.mailbox_id);
     if (totpBox) await storeCurrentTotp(db, totpBox).catch(() => {});
   }
-  if (attempts >= 2) {
+  if (attempts >= CODE_ATTEMPTS) {
     return res.json({
       status: 'exhausted',
       label: slot.label,
@@ -1682,7 +1708,7 @@ app.get('/api/code/:token', async (req, res) => {
     code: code.code,
     label: slot.label,
     expires_in: code.expires_at - Math.floor(Date.now() / 1000),
-    attempts_left: Math.max(0, 2 - (attempts + 1)),
+    attempts_left: Math.max(0, CODE_ATTEMPTS - (attempts + 1)),
     account_email: slot.account_email || '',
     account_password: rawPass
   });
