@@ -1,6 +1,8 @@
 const API = window.MR10X_API || '';
 // داخل لوحة سلة (iframe): الجلسة تبقى في الذاكرة فقط، وما نلمس تخزين المتصفح أبداً
 const EMBED = location.pathname === '/salla.html';
+// Inside Salla the merchant pays for Mr10x in the Salla app store (one monthly plan).
+const SALLA_APP_URL = 'https://apps.salla.sa/ar/app/706485195';
 const LS = EMBED ? { getItem: () => null, setItem() {}, removeItem() {} } : localStorage;
 let TOKEN = LS.getItem('mr10x_token');
 let isRegister = false;
@@ -309,7 +311,7 @@ async function loadProfile() {
   decorateMailboxCards();
 
   const msg = encodeURIComponent(`مرحباً، أريد تجديد اشتراكي في MR10X - ${me.name || ''}`);
-  document.getElementById('renew-wa-link').href = `https://wa.me/${RENEWAL_WHATSAPP}?text=${msg}`;
+  document.getElementById('renew-wa-link').href = EMBED ? SALLA_APP_URL : `https://wa.me/${RENEWAL_WHATSAPP}?text=${msg}`;
 
   // ── بانر الفترة المجانية ──
   const trialBanner = document.getElementById('trial-banner');
@@ -321,7 +323,7 @@ async function loadProfile() {
   // يظهر البانر فقط عندما لا يوجد اشتراك مدفوع (free_trial_days_left !== null)
   if (trialBanner && me.free_trial_days_left !== null && me.free_trial_days_left !== undefined) {
     trialBanner.style.display = 'flex';
-    trialLink.href = PAYMENT_URL;
+    trialLink.href = EMBED ? SALLA_APP_URL : PAYMENT_URL;
     const daysLeft = me.free_trial_days_left;
     const linksLeft = (me.trial_links_left === null || me.trial_links_left === undefined) ? null : me.trial_links_left;
     // التجربة تنتهي بأول واحد: 7 أيام أو 50 رابط

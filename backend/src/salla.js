@@ -278,6 +278,45 @@ async function noteOnOrder(db, store, orderId, text, fetchImpl) {
 
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// ── Paid plan bought inside the Salla app store ────────────────────────────────
+// Salla bills the merchant (one monthly plan); we only mirror the paid period onto the store's
+// account as subscription_expires_at, the same field the direct-sale site uses.
+const SUBSCRIPTION_EVENTS = new Set(['app.subscription.started', 'app.subscription.renewed',
+  'app.subscription.expired', 'app.subscription.canceled']);
+const DAY = 86400;
+
+/** End of the given Salla date (YYYY-MM-DD, Riyadh time) as unix seconds, or null. */
+export function sallaEndDate(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value || ''));
+  if (!m) return null;
+  const ts = Date.parse(`${m[1]}-${m[2]}-${m[3]}T23:59:59+03:00`);
+  return Number.isFinite(ts) ? Math.floor(ts / 1000) : null;
+}
+
+function applySallaSubscription(db, merchant, event, data, now) {
+  if (data.app_type && data.app_type !== 'app') return { ok: true, action: 'ignored' }; // add-ons: none sold
+  const end = sallaEndDate(data.end_date);
+  if (event === 'app.subscription.started' || event === 'app.subscription.renewed') {
+    if (Number(data.total ?? data.price ?? 0) <= 0) return { ok: true, action: 'free_plan' };
+    const months = Math.min(Math.max(parseInt(data.plan_period, 10) || 1, 1), 12);
+    const until = end && end > now ? end : now + months * 31 * DAY;
+    const { sellerId } = ensureSallaSeller(db, merchant);
+    db.prepare(`UPDATE sellers SET subscription_expires_at = MAX(COALESCE(subscription_expires_at, 0), ?), plan_type = 'plan2'
+                WHERE id = ?`).run(until, sellerId);
+    return { ok: true, action: 'subscribed' };
+  }
+  const store = db.prepare('SELECT seller_id FROM salla_stores WHERE merchant_id = ?').get(merchant);
+  if (!store?.seller_id) return { ok: true, action: 'store_not_linked' };
+  // Cancelled: the paid month still runs to its end date. Expired: it ends now.
+  // A stale event never shortens a period that a later renewal already extended past its end date.
+  const cut = event === 'app.subscription.expired' ? Math.min(now, end ?? now) : end;
+  if (!cut) return { ok: true, action: 'ignored' };
+  db.prepare(`UPDATE sellers SET subscription_expires_at = ?
+              WHERE id = ? AND subscription_expires_at IS NOT NULL AND subscription_expires_at > ?
+                AND subscription_expires_at <= ?`).run(cut, store.seller_id, cut, (end ?? now) + DAY);
+  return { ok: true, action: event === 'app.subscription.expired' ? 'subscription_expired' : 'subscription_canceled' };
+}
+
 /**
  * Handle one verified webhook body.
  * deps: { createSlots(sellerId, {mailbox_id,label,account_email,account_password,count}) -> {created|error},
@@ -317,6 +356,7 @@ export async function handleSallaEvent(db, payload, deps) {
                 ON CONFLICT(merchant_id) DO UPDATE SET seller_id = excluded.seller_id`).run(merchant, row.seller_id);
     return { ok: true, action: 'linked' };
   }
+  if (SUBSCRIPTION_EVENTS.has(event)) return applySallaSubscription(db, merchant, event, data, now);
   if (!['order.created', 'order.updated', 'order.status.updated', 'order.payment.updated'].includes(event)) return { ok: true, action: 'ignored' };
 
   const store = db.prepare("SELECT * FROM salla_stores WHERE merchant_id = ? AND status = 'installed'").get(merchant);
