@@ -314,6 +314,59 @@ test('the merchant is warned in the order history when 5 places or fewer are lef
   assert.match(JSON.parse(calls.find(c => c.url.endsWith('/orders/5401/histories')).body).note, /باقي 4 أماكن بس في حسابات OSN/);
 });
 
+test('a cancelled or refunded order loses its links and gives the places back', async () => {
+  await hook({ event: 'app.store.authorize', merchant: 880098, data: { access_token: 'tok-880098', refresh_token: 'ref', expires: 9999999999 } });
+  tokens.set('em_tok_store_rv', { merchant_id: 880098, user_id: 9, exp: future() });
+  const t = (await login('em_tok_store_rv')).json.token;
+  const mb = (await api('POST', '/api/mailboxes', { token: t, body: { email: 'rv880098@gmail.com', provider: 'gmail' } })).json.id;
+  await api('POST', '/api/salla/products', { token: t, body: { salla_product_id: '7770098', mailbox_id: mb, label: 'Disney', account_email: 'd@x.com', account_password: 'pw', capacity: 2 } });
+  const ev = (id, slug, qty = 1) => hook({ event: 'order.updated', merchant: 880098, data: { id, reference_id: id, status: { slug },
+    customer: { email: 'c@example.com' }, items: [{ id: id * 10, product: { id: 7770098 }, quantity: qty }] } });
+  assert.equal((await ev(5500, 'completed', 2)).json.action, 'delivered');
+  const tokensOf = () => db.prepare("SELECT token FROM slots WHERE label = 'Disney — طلب 5500'").all().map(r => r.token);
+  const before = tokensOf();
+  assert.equal(before.length, 2);
+  assert.equal((await api('GET', `/api/slot/${before[0]}`)).status, 200);
+  assert.equal((await ev(5501, 'completed')).json.action, 'accounts_full');   // full: 5501 waits
+
+  calls.length = 0;
+  assert.equal((await ev(5500, 'canceled', 2)).json.action, 'revoked');
+  assert.equal(tokensOf().length, 0);
+  assert.equal((await api('GET', `/api/slot/${before[0]}`)).status, 404);
+  assert.equal(db.prepare("SELECT used FROM salla_accounts WHERE salla_product_id = '7770098'").get().used, 0);
+  assert.match(JSON.parse(calls.find(c => c.url.endsWith('/orders/5500/histories')).body).note, /تم إيقاف روابط/);
+  // A repeated cancel event changes nothing more; cancelling the waiting order drops it from the queue.
+  assert.equal((await ev(5500, 'canceled', 2)).json.action, 'nothing_to_revoke');
+  assert.equal((await ev(5501, 'refunded')).json.action, 'revoked');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM salla_pending WHERE order_id = '5501'").get().n, 0);
+  // Another store cannot cancel this store's orders: the merchant comes from the signed webhook.
+  assert.equal((await hook({ event: 'order.updated', merchant: 880099, data: { id: 5500, status: { slug: 'canceled' }, items: [] } })).json.action, 'store_not_linked');
+});
+
+test('plan ended: the merchant is told to renew, and waiting customers get their links once Salla bills again', async () => {
+  await hook({ event: 'app.store.authorize', merchant: 880100, data: { access_token: 'tok-880100', refresh_token: 'ref', expires: 9999999999 } });
+  tokens.set('em_tok_store_exp', { merchant_id: 880100, user_id: 9, exp: future() });
+  const t = (await login('em_tok_store_exp')).json.token;
+  const mb = (await api('POST', '/api/mailboxes', { token: t, body: { email: 'exp880100@gmail.com', provider: 'gmail' } })).json.id;
+  await api('POST', '/api/salla/products', { token: t, body: { salla_product_id: '7770100', mailbox_id: mb, label: 'Spotify', account_email: 's@x.com', account_password: 'pw', capacity: 0 } });
+  const sid = db.prepare("SELECT seller_id FROM salla_stores WHERE merchant_id = '880100'").get().seller_id;
+  const old = Math.floor(Date.now() / 1000) - 40 * 86400;
+  db.prepare('UPDATE sellers SET created_at = ?, subscription_expires_at = ? WHERE id = ?').run(old, old + 31 * 86400, sid);
+
+  calls.length = 0;
+  const r = await hook({ event: 'order.created', merchant: 880100, data: { id: 5600, reference_id: 5600, status: { slug: 'completed' },
+    customer: { email: 'c@example.com' }, items: [{ id: 56000, product: { id: 7770100 }, quantity: 1 }] } });
+  assert.equal(r.json.action, 'accounts_full');
+  assert.match(JSON.parse(calls.find(c => c.url.endsWith('/orders/5600/histories')).body).note, /اشتراكك في Mr10x انتهى/);
+
+  calls.length = 0;
+  const end = new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10);
+  await hook({ event: 'app.subscription.renewed', merchant: 880100, data: { app_type: 'app', end_date: end, plan_period: '1', price: 60, total: 69 } });
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM slots WHERE label = 'Spotify — طلب 5600'").get().n, 1);
+  assert.ok(calls.some(c => c.url.endsWith('/orders/items/56000/digital')));
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM salla_pending WHERE order_id = '5600'").get().n, 0);
+});
+
 test('mappings saved before accounts existed carry over as an unlimited account', async () => {
   const { initSallaSchema } = await import('../src/salla.js');
   db.prepare(`INSERT INTO salla_products (id, seller_id, salla_product_id, mailbox_id, label, account_email, account_password)
