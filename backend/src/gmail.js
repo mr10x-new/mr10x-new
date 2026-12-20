@@ -16,6 +16,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { extractCode } from './extract.js';
 import { decryptPassword } from './crypto-utils.js';
 import { storeCodeForMailbox } from './codes.js';
+import { imapShouldPoll as shouldPoll, imapRecordFailure as recordFailure, imapRecordSuccess as recordSuccess } from './imap.js';
 
 // ── Env helpers ───────────────────────────────────────────────────────────────
 // Trim stray whitespace/newlines from OAuth env vars. A trailing space or \n in
@@ -228,7 +229,15 @@ export function friendlyGmailError(err) {
  * Called by setInterval every 60s.
  * Loops all mailboxes with gmail_refresh_token, fetches new emails, extracts OTPs.
  */
+let gmailPolling = false;
 export async function pollGmailMailboxes(db) {
+  // One run at a time: a slow run must not overlap the next minute's run.
+  if (gmailPolling) return;
+  gmailPolling = true;
+  try { await pollAllGmail(db); } finally { gmailPolling = false; }
+}
+
+async function pollAllGmail(db) {
   const mailboxes = db.prepare(`
     SELECT * FROM mailboxes WHERE gmail_refresh_token IS NOT NULL
   `).all();
@@ -236,6 +245,9 @@ export async function pollGmailMailboxes(db) {
   if (!mailboxes.length) return;
 
   for (const mailbox of mailboxes) {
+    // The key changes when the mailbox is linked again, so a fresh link is polled at once.
+    const fk = 'gm:' + mailbox.id + ':' + String(mailbox.gmail_refresh_token || '').slice(-16);
+    if (!shouldPoll(fk)) continue;
     try {
       const accessToken = await ensureFreshToken(db, mailbox);
       if (!accessToken) continue;
@@ -292,9 +304,11 @@ export async function pollGmailMailboxes(db) {
       `).run(now, now, mailbox.id);
 
       if (codesFound) console.log(`[Gmail] ${codesFound} new code(s) for mailbox ${mailbox.id}`);
+      recordSuccess(fk);
 
     } catch (err) {
-      console.error(`[Gmail] poll error for mailbox ${mailbox.id}:`, String(err?.message || err).slice(0, 160));
+      const n = recordFailure(fk);
+      if ((n & (n - 1)) === 0) console.error(`[Gmail] poll error for mailbox ${mailbox.id} (x${n}):`, String(err?.message || err).slice(0, 160));
       // L-08: the seller sees a friendly reason, never Google's raw error JSON
       db.prepare(`UPDATE mailboxes SET last_error = ?, status = 'error' WHERE id = ?`)
         .run(friendlyGmailError(err), mailbox.id);

@@ -224,22 +224,36 @@ function orderStatus(order) {
   return String((s && typeof s === 'object' ? (s.slug || s.customized?.slug || s.name) : s) || '').toLowerCase();
 }
 
+// One refresh at a time per store: Salla refresh tokens work once, so two parallel refreshes with the
+// same token would leave the store with no working token.
+const refreshing = new Map(); // merchant id -> Promise<string|null>
+
 async function getAccessToken(db, store, fetchImpl) {
   const now = Math.floor(Date.now() / 1000);
-  if (store.access_token && (!store.expires_at || store.expires_at > now + 300)) return decryptPassword(store.access_token);
-  if (!store.refresh_token || !process.env.SALLA_CLIENT_ID || !process.env.SALLA_CLIENT_SECRET) return null;
-  const body = new URLSearchParams({
-    grant_type: 'refresh_token', refresh_token: decryptPassword(store.refresh_token),
-    client_id: process.env.SALLA_CLIENT_ID, client_secret: process.env.SALLA_CLIENT_SECRET,
-  });
-  const r = await fetchImpl(tokenUrl(), { method: 'POST', redirect: 'manual', body, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
-  if (!r.ok) return null;
-  const t = await r.json();
-  if (!t.access_token) return null;
-  db.prepare('UPDATE salla_stores SET access_token = ?, refresh_token = ?, expires_at = ? WHERE merchant_id = ?')
-    .run(encryptPassword(t.access_token), t.refresh_token ? encryptPassword(t.refresh_token) : store.refresh_token,
-      now + (Number(t.expires_in) || 0), store.merchant_id);
-  return t.access_token;
+  // Always read the latest tokens: an earlier call in this same request may have refreshed them.
+  const cur = db.prepare('SELECT * FROM salla_stores WHERE merchant_id = ?').get(store.merchant_id) || store;
+  if (cur.access_token && (!cur.expires_at || cur.expires_at > now + 300)) return decryptPassword(cur.access_token);
+  if (!cur.refresh_token || !process.env.SALLA_CLIENT_ID || !process.env.SALLA_CLIENT_SECRET) return null;
+  if (refreshing.has(cur.merchant_id)) return refreshing.get(cur.merchant_id);
+  const job = (async () => {
+    try {
+      const body = new URLSearchParams({
+        grant_type: 'refresh_token', refresh_token: decryptPassword(cur.refresh_token),
+        client_id: process.env.SALLA_CLIENT_ID, client_secret: process.env.SALLA_CLIENT_SECRET,
+      });
+      const r = await fetchImpl(tokenUrl(), { method: 'POST', redirect: 'manual', body, signal: AbortSignal.timeout(10000),
+        headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+      if (!r.ok) { console.warn('[salla] token refresh refused:', r.status, cur.merchant_id); return null; }
+      const t = await r.json();
+      if (!t.access_token) return null;
+      db.prepare('UPDATE salla_stores SET access_token = ?, refresh_token = ?, expires_at = ? WHERE merchant_id = ?')
+        .run(encryptPassword(t.access_token), t.refresh_token ? encryptPassword(t.refresh_token) : cur.refresh_token,
+          now + (Number(t.expires_in) || 0), cur.merchant_id);
+      return t.access_token;
+    } catch { return null; } finally { refreshing.delete(cur.merchant_id); }
+  })();
+  refreshing.set(cur.merchant_id, job);
+  return job;
 }
 
 /** The store's products (id + name) for the mapping list. Empty when the store gave no token or Salla refuses. */
@@ -276,7 +290,7 @@ async function attachToOrderItem(db, store, itemId, code, fetchImpl) {
     const token = await getAccessToken(db, store, fetchImpl);
     if (!token) return false;
     const r = await fetchImpl(`${apiBase()}/orders/items/${encodeURIComponent(itemId)}/digital`, {
-      method: 'POST', redirect: 'manual',
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ code }),
     });
@@ -290,7 +304,7 @@ async function noteOnOrder(db, store, orderId, text, fetchImpl) {
     const token = await getAccessToken(db, store, fetchImpl);
     if (!token) return false;
     const r = await fetchImpl(`${apiBase()}/orders/${encodeURIComponent(orderId)}/histories`, {
-      method: 'POST', redirect: 'manual',
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       // Salla's "Create Order History" takes exactly one field: note
       body: JSON.stringify({ note: text }),
@@ -507,7 +521,11 @@ function fillFromAccounts(db, sellerId, productId, qty, lineName, ref, deps, ord
     });
     const made = r.created || [];
     // The account's mailbox was removed: drop the account and carry on with the next one.
-    if (!made.length && r.missingMailbox) { db.prepare('DELETE FROM salla_accounts WHERE id = ?').run(acc.id); continue; }
+    if (!made.length && r.missingMailbox) {
+      db.prepare('DELETE FROM salla_accounts WHERE id = ?').run(acc.id);
+      db.prepare('DELETE FROM salla_products WHERE id = ?').run(acc.id);
+      continue;
+    }
     if (!made.length) { if (r.blocked) blocked = true; break; } // plan or trial limit: stop, the rest is reported
     db.prepare('UPDATE salla_accounts SET used = used + ? WHERE id = ?').run(made.length, acc.id);
     if (order) {

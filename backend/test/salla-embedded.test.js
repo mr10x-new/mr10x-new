@@ -10,6 +10,7 @@ import { introspectEmbeddedToken, sallaSellerEmail } from '../src/salla.js';
 const SECRET = 'salla-test-webhook-secret-123456';
 const realFetch = globalThis.fetch;
 const calls = [];
+const refreshes = [];
 // token -> what Salla would answer. Anything else: 401, as Salla does for a token it did not issue.
 const tokens = new Map();
 let catalog = [];
@@ -18,9 +19,14 @@ before(async () => {
   process.env.SALLA_WEBHOOK_SECRET = SECRET;
   globalThis.fetch = async (url, opts = {}) => {
     const u = String(url);
-    if (!u.startsWith('https://api.salla.dev/') && !u.startsWith('https://relay.example.workers.dev/')) return realFetch(url, opts);
+    if (!u.startsWith('https://api.salla.dev/') && !u.startsWith('https://relay.example.workers.dev/') && !u.startsWith('https://accounts.salla.sa/')) return realFetch(url, opts);
     calls.push({ url: u, headers: opts.headers || {}, body: opts.body });
     const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    if (u.endsWith('/oauth2/token')) {
+      refreshes.push(String(opts.body));
+      if (String(opts.body).includes('refresh_token=used')) return json(400, { error: 'invalid_grant' });
+      return json(200, { access_token: 'fresh-token', refresh_token: 'next-refresh', expires_in: 1209600 });
+    }
     if (u.endsWith('/exchange-authority/v1/introspect')) {
       const data = tokens.get(JSON.parse(opts.body).token);
       return data ? json(200, { status: 200, success: true, data }) : json(401, { status: 401, success: false });
@@ -383,6 +389,23 @@ test('a removed mailbox takes its account with it; orders go to the next account
   const emails = db.prepare("SELECT account_email FROM slots WHERE label = 'Canva — طلب 5700'").all().map(x => x.account_email);
   assert.equal(emails.length, 25);
   assert.ok(emails.every(e => e === 'b@x.com'));
+});
+
+test('an expired Salla token is refreshed once, and every call of the order uses the new token', async () => {
+  process.env.SALLA_CLIENT_ID ??= 'cid'; process.env.SALLA_CLIENT_SECRET ??= 'csecret';
+  await hook({ event: 'app.store.authorize', merchant: 880102, data: { access_token: 'old-token', refresh_token: 'good-refresh', expires: 1 } });
+  tokens.set('em_tok_store_tok', { merchant_id: 880102, user_id: 9, exp: future() });
+  const t = (await login('em_tok_store_tok')).json.token;
+  const mb = (await api('POST', '/api/mailboxes', { token: t, body: { email: 'tok880102@gmail.com', provider: 'gmail' } })).json.id;
+  await api('POST', '/api/salla/products', { token: t, body: { salla_product_id: '7770102', mailbox_id: mb, label: 'YT', account_email: 'y@x.com', account_password: 'pw', capacity: 0 } });
+  refreshes.length = 0; calls.length = 0;
+  await hook({ event: 'order.created', merchant: 880102, data: { id: 5800, reference_id: 5800, status: { slug: 'completed' },
+    customer: { email: 'c@example.com' }, items: [{ id: 58000, product: { id: 7770102 }, quantity: 1 }, { id: 58001, product: { id: 7770102 }, quantity: 1 }] } });
+  assert.equal(refreshes.length, 1);
+  assert.ok(refreshes[0].includes('refresh_token=good-refresh'));
+  const salla = calls.filter(c => /digital$|histories$/.test(c.url));
+  assert.equal(salla.length, 3);
+  assert.ok(salla.every(c => c.headers.authorization === 'Bearer fresh-token'));
 });
 
 test('mappings saved before accounts existed carry over as an unlimited account', async () => {

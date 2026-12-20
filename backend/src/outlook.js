@@ -8,6 +8,7 @@
 import { extractCode } from './extract.js';
 import { storeCodeForMailbox } from './codes.js';
 import { encryptPassword, decryptPassword } from './crypto-utils.js';
+import { imapShouldPoll as shouldPoll, imapRecordFailure as recordFailure, imapRecordSuccess as recordSuccess } from './imap.js';
 
 const env = (k) => (process.env[k] || '').trim();
 export function outlookEnabled() {
@@ -79,6 +80,10 @@ async function accessTokenFor(db, mb) {
 }
 
 async function pollOne(db, mb) {
+  // A broken or revoked link waits longer after each failure (up to 10 min) instead of every 10 s.
+  // The key changes when the mailbox is linked again, so a fresh link is polled at once.
+  const fk = 'ms:' + mb.id + ':' + String(mb.ms_refresh_token || '').slice(-16);
+  if (!shouldPoll(fk)) return;
   const now = Math.floor(Date.now() / 1000);
   const OVERLAP = 120;
   const sinceTs = (mb.ms_last_sync_ts || now - 300) - OVERLAP;
@@ -103,9 +108,11 @@ async function pollOne(db, mb) {
     }
     db.prepare(`UPDATE mailboxes SET ms_last_sync_ts = ?, last_sync = ?, status = 'active', last_error = NULL WHERE id = ?`).run(now, now, mb.id);
     if (found) console.log(`[Outlook] ${found} new code(s) for mailbox ${mb.id}`);
+    recordSuccess(fk);
   } catch (err) {
     const revoked = err.code === 'invalid_grant';
-    console.error(`[Outlook] poll error for mailbox ${mb.id}:`, String(err.message || err).slice(0, 120));
+    const n = recordFailure(fk);
+    if ((n & (n - 1)) === 0) console.error(`[Outlook] poll error for mailbox ${mb.id} (x${n}):`, String(err.message || err).slice(0, 120));
     db.prepare(`UPDATE mailboxes SET last_error = ?, status = 'error' WHERE id = ?`)
       .run(revoked ? 'انتهى ربط Outlook. أعد الربط من جديد.' : 'تعذّر الاتصال بـ Outlook مؤقتاً.', mb.id);
   }
