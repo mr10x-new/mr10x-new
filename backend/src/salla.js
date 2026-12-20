@@ -211,7 +211,7 @@ export function orderLines(order) {
   for (const it of Array.isArray(order?.items) ? order.items : []) {
     const pid = it?.product?.id ?? it?.product_id;
     if (pid === undefined || pid === null) continue;
-    const qty = Math.max(1, Math.min(10, Math.floor(Number(it?.quantity) || 1)));
+    const qty = Math.max(1, Math.min(100, Math.floor(Number(it?.quantity) || 1)));
     const iid = it?.id;
     out.push({ productId: String(pid), qty, name: String(it?.name || it?.product?.name || '').slice(0, 100),
       itemId: iid !== undefined && iid !== null && /^\d{1,20}$/.test(String(iid)) ? String(iid) : null });
@@ -498,13 +498,16 @@ function fillFromAccounts(db, sellerId, productId, qty, lineName, ref, deps, ord
     const acc = nextAccount();
     if (!acc) break;
     name = acc.label || lineName;
-    const n = acc.capacity ? Math.min(left, acc.capacity - acc.used) : left;
+    // At most 10 links per call (the app's own limit); the loop asks again for the rest.
+    const n = Math.min(10, acc.capacity ? Math.min(left, acc.capacity - acc.used) : left);
     const r = deps.createSlots(sellerId, {
       mailbox_id: acc.mailbox_id, label: `${acc.label || lineName || 'سلة'} — طلب ${ref}`.slice(0, 100),
       account_email: acc.account_email, account_password: acc.account_password ? decryptPassword(acc.account_password) : '',
       count: n,
     });
     const made = r.created || [];
+    // The account's mailbox was removed: drop the account and carry on with the next one.
+    if (!made.length && r.missingMailbox) { db.prepare('DELETE FROM salla_accounts WHERE id = ?').run(acc.id); continue; }
     if (!made.length) { if (r.blocked) blocked = true; break; } // plan or trial limit: stop, the rest is reported
     db.prepare('UPDATE salla_accounts SET used = used + ? WHERE id = ?').run(made.length, acc.id);
     if (order) {
@@ -513,7 +516,7 @@ function fillFromAccounts(db, sellerId, productId, qty, lineName, ref, deps, ord
     }
     mine.push(...made.map(sl => ({ name: acc.label || lineName, url: `${deps.baseUrl}/code.html?t=${sl.token}` })));
     left -= made.length;
-    if (made.length < n) break;
+    if (made.length < n) { blocked = true; break; } // a plan or trial limit cut the batch short
   }
   return { mine, left, name, blocked };
 }
