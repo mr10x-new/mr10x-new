@@ -407,9 +407,9 @@ async function codeIntegrity() {
   };
   const verdict = (src, ok) => src == null ? 'SKIP' : ok ? 'PASS' : 'FAIL';
   const a = await read('frontend/app.js');
-  add('41', 'L — Code Integrity', "app.js line 2 == let TOKEN = ...",
-    verdict(a, a && (a.split('\n')[1] || '').trim() === "let TOKEN = localStorage.getItem('mr10x_token');"),
-    a ? `line2: ${(a.split('\n')[1] || '').trim()}` : 'not found');
+  // The session token is read once at start-up: from the browser's storage, or (inside Salla) from memory only.
+  add('41', 'L — Code Integrity', 'app.js reads the session token once at start-up',
+    verdict(a, a && /^let TOKEN = (LS|localStorage)\.getItem\('mr10x_token'\);$/m.test(a)), a ? '' : 'not found');
   const c = await read('frontend/code.html');
   add('42', 'L — Code Integrity', 'code.html API line exact',
     verdict(c, c && c.includes("const API = '';")), c ? '' : 'not found');

@@ -189,9 +189,23 @@ export async function fetchMessages(email, pass, host, port, sinceTs) {
 // ── Poller ───────────────────────────────────────────────────────────────────
 let polling = false;
 
+// A mailbox that keeps failing (wrong app password, revoked access) is retried less and less often:
+// 3s, 6s, 12s … up to every 10 minutes, and back to normal after its first success. Without this a
+// broken mailbox is hammered every few seconds, which fills the logs and can get the address locked.
+const failures = new Map(); // mailbox id -> { n, nextAt }
+export function imapBackoffMs(n) { return Math.min(3_000 * 2 ** Math.max(0, n - 1), 10 * 60_000); }
+export function imapShouldPoll(id, nowMs = Date.now()) { const f = failures.get(id); return !f || nowMs >= f.nextAt; }
+export function imapRecordFailure(id, nowMs = Date.now()) {
+  const n = (failures.get(id)?.n || 0) + 1;
+  failures.set(id, { n, nextAt: nowMs + imapBackoffMs(n) });
+  return n;
+}
+export function imapRecordSuccess(id) { failures.delete(id); }
+
 async function pollOne(db, mailbox) {
   const pass = unpackPassword(mailbox.password);
   if (!pass || !isSafeImapHost(mailbox.imap_host)) return;
+  if (!imapShouldPoll(mailbox.id)) return;
   const OVERLAP = 120;
   const now = Math.floor(Date.now() / 1000);
   const lastTs = mailbox.last_sync || (now - 300);
@@ -209,9 +223,12 @@ async function pollOne(db, mailbox) {
       codesFound += storeCodeForMailbox(db, mailbox.id, { code, from: msg.from, subject: msg.subject, receivedAt: msg.internalDate, now });
     }
     db.prepare(`UPDATE mailboxes SET last_sync = ?, status = 'active', last_error = NULL WHERE id = ?`).run(now, mailbox.id);
+    imapRecordSuccess(mailbox.id);
     if (codesFound) console.log(`[IMAP] ${codesFound} new code(s) for mailbox ${mailbox.id}`);
   } catch (err) {
-    console.error(`[IMAP] poll error for mailbox ${mailbox.id}:`, String(err?.message || err).slice(0, 120));
+    const n = imapRecordFailure(mailbox.id);
+    // Log the 1st, 2nd, 4th, 8th … failure only.
+    if ((n & (n - 1)) === 0) console.error(`[IMAP] poll error for mailbox ${mailbox.id} (x${n}):`, String(err?.message || err).slice(0, 120));
     db.prepare(`UPDATE mailboxes SET last_error = ?, status = 'error' WHERE id = ?`).run(friendlyImapError(err).slice(0, 200), mailbox.id);
   }
 }

@@ -1493,7 +1493,7 @@ function sallaDeps() {
       const seller = db.prepare('SELECT * FROM sellers WHERE id = ?').get(sellerId);
       if (!seller || seller.status !== 'active') return { created: [] };
       const r2 = createSlotsFor(seller, opts);
-      return r2.created ? r2 : { created: [] };
+      return r2.created ? r2 : { created: [], blocked: r2.body?.error || 'blocked' };
     },
   };
 }

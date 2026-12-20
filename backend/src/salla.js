@@ -39,6 +39,8 @@ export const sallaSellerEmail = merchant => `salla-${merchant}@${SALLA_EMAIL_DOM
 export const sallaAppId = () => String(process.env.SALLA_APP_ID || '706485195');
 // Orders in these states are not paid yet; we wait for a later status update.
 const UNPAID = new Set(['payment_pending', 'pending_payment', 'awaiting_payment', 'canceled', 'cancelled', 'refunded', 'restored']);
+// An order that ends in one of these loses its links: the customer's page stops working and the places go back.
+const REVOKED = new Set(['canceled', 'cancelled', 'refunded', 'restored']);
 
 export function initSallaSchema(db) {
   db.exec(`
@@ -98,6 +100,13 @@ export function initSallaSchema(db) {
       created_at   INTEGER DEFAULT (unixepoch())
     );
     CREATE INDEX IF NOT EXISTS salla_pending_product ON salla_pending (seller_id, product_id, id);
+    CREATE TABLE IF NOT EXISTS salla_order_slots (
+      merchant_id  TEXT NOT NULL,
+      order_id     TEXT NOT NULL,
+      slot_id      TEXT NOT NULL,
+      account_id   TEXT,
+      PRIMARY KEY (merchant_id, order_id, slot_id)
+    );
     CREATE TABLE IF NOT EXISTS salla_orders (
       merchant_id  TEXT NOT NULL,
       order_id     TEXT NOT NULL,
@@ -381,13 +390,27 @@ export async function handleSallaEvent(db, payload, deps) {
                 ON CONFLICT(merchant_id) DO UPDATE SET seller_id = excluded.seller_id`).run(merchant, row.seller_id);
     return { ok: true, action: 'linked' };
   }
-  if (SUBSCRIPTION_EVENTS.has(event)) return applySallaSubscription(db, merchant, event, data, now);
+  if (SUBSCRIPTION_EVENTS.has(event)) {
+    const r = applySallaSubscription(db, merchant, event, data, now);
+    // Paid (or trial started): customers who were left waiting while the store's plan had ended get their links.
+    if (r.action === 'subscribed' || r.action === 'trial_started') {
+      const sellerId = db.prepare('SELECT seller_id FROM salla_stores WHERE merchant_id = ?').get(merchant)?.seller_id;
+      const pids = sellerId ? db.prepare('SELECT DISTINCT product_id FROM salla_pending WHERE seller_id = ?').all(sellerId) : [];
+      for (const { product_id } of pids) {
+        try { await fulfilPendingSalla(db, sellerId, product_id, deps); } catch (e) { console.error('[salla] pending after renewal', e.message); }
+      }
+    }
+    return r;
+  }
   if (!['order.created', 'order.updated', 'order.status.updated', 'order.payment.updated'].includes(event)) return { ok: true, action: 'ignored' };
 
   const store = db.prepare("SELECT * FROM salla_stores WHERE merchant_id = ? AND status = 'installed'").get(merchant);
   if (!store?.seller_id) return { ok: true, action: 'store_not_linked' };
   const orderId = String(data.id ?? '');
   if (!orderId) return { ok: true, action: 'ignored' };
+  if (REVOKED.has(orderStatus(data)) && db.prepare('SELECT 1 FROM salla_orders WHERE merchant_id = ? AND order_id = ?').get(merchant, orderId)) {
+    return revokeOrder(db, store, merchant, orderId, deps);
+  }
   if (UNPAID.has(orderStatus(data))) return { ok: true, action: 'not_paid' };
   if (db.prepare('SELECT 1 FROM salla_orders WHERE merchant_id = ? AND order_id = ?').get(merchant, orderId)) return { ok: true, action: 'duplicate' };
 
@@ -396,9 +419,11 @@ export async function handleSallaEvent(db, payload, deps) {
   const links = [];
   const perItem = [];
   const short = [];
+  let planBlocked = false;
   for (const line of lines) {
     if (!hasAccounts(db, store.seller_id, line.productId)) continue;
-    const { mine, left, name } = fillFromAccounts(db, store.seller_id, line.productId, line.qty, line.name, ref, deps);
+    const { mine, left, name, blocked } = fillFromAccounts(db, store.seller_id, line.productId, line.qty, line.name, ref, deps, { merchant, orderId });
+    if (blocked) planBlocked = true;
     if (left > 0) short.push({ name: name || `#${line.productId}`, missing: left, productId: line.productId, itemId: line.itemId });
     links.push(...mine);
     if (line.itemId && mine.length) perItem.push({ itemId: line.itemId, urls: mine.map(l => l.url) });
@@ -415,8 +440,11 @@ export async function handleSallaEvent(db, payload, deps) {
   db.prepare('INSERT OR IGNORE INTO salla_orders (merchant_id, order_id, seller_id, links) VALUES (?, ?, ?, ?)').run(merchant, orderId, store.seller_id, links.length);
   const f = deps.fetchImpl || fetch;
   // Tell the merchant (order history is not shown to the customer) when accounts ran out.
-  const shortNote = short.length ? '\n⚠️ تنبيه للمتجر: ' + short.map(x => `${x.name}: ${x.missing} بدون رابط`).join('، ') +
-    ' — الحسابات المربوطة بالمنتج امتلأت. أضف حساب جديد للمنتج في Mr10x ويوصل الزبون رابطه تلقائياً.' : '';
+  const shortNote = !short.length ? '' : planBlocked
+    ? '\n⚠️ تنبيه للمتجر: ' + short.map(x => `${x.name}: ${x.missing} بدون رابط`).join('، ') +
+      ' — اشتراكك في Mr10x انتهى أو وصل حد التجربة. جدّد الاشتراك من متجر تطبيقات سلة، ويوصل الزبون رابطه تلقائياً بعد التجديد.'
+    : '\n⚠️ تنبيه للمتجر: ' + short.map(x => `${x.name}: ${x.missing} بدون رابط`).join('، ') +
+      ' — الحسابات المربوطة بالمنتج امتلأت. أضف حساب جديد للمنتج في Mr10x ويوصل الزبون رابطه تلقائياً.';
   // Warn early: a product whose accounts all have a limit and have 5 places or fewer left.
   const lowNote = lines.filter(l => !short.some(x => String(x.productId) === String(l.productId)))
     .map(l => ({ l, left: placesLeft(db, store.seller_id, l.productId),
@@ -439,15 +467,32 @@ function placesLeft(db, sellerId, productId) {
   return accs.reduce((n, a) => n + Math.max(0, a.capacity - a.used), 0);
 }
 
+/** Cancelled / refunded / returned order: its links stop working and their places return to the accounts. */
+async function revokeOrder(db, store, merchant, orderId, deps) {
+  const rows = db.prepare('SELECT slot_id, account_id FROM salla_order_slots WHERE merchant_id = ? AND order_id = ?').all(merchant, orderId);
+  const pending = db.prepare('DELETE FROM salla_pending WHERE merchant_id = ? AND order_id = ?').run(merchant, orderId).changes;
+  if (!rows.length) return { ok: true, action: pending ? 'revoked' : 'nothing_to_revoke' };
+  db.transaction(() => {
+    for (const r of rows) {
+      const gone = db.prepare('DELETE FROM slots WHERE id = ? AND seller_id = ?').run(r.slot_id, store.seller_id).changes;
+      if (gone && r.account_id) db.prepare('UPDATE salla_accounts SET used = MAX(0, used - 1) WHERE id = ? AND seller_id = ?').run(r.account_id, store.seller_id);
+    }
+    db.prepare('DELETE FROM salla_order_slots WHERE merchant_id = ? AND order_id = ?').run(merchant, orderId);
+  })();
+  await noteOnOrder(db, store, orderId, `تم إيقاف ${rows.length === 1 ? 'رابط' : 'روابط'} كود التحقق لهذا الطلب (${rows.length}) لأنه أُلغي أو استُرجع، ورجعت أماكنها للحسابات.`, deps.fetchImpl || fetch);
+  return { ok: true, action: 'revoked' };
+}
+
 const hasAccounts = (db, sellerId, productId) =>
   !!db.prepare('SELECT 1 FROM salla_accounts WHERE seller_id = ? AND salla_product_id = ?').get(sellerId, String(productId));
 
 /** Make up to `qty` links from the product's accounts in order, rolling over when one is full. */
-function fillFromAccounts(db, sellerId, productId, qty, lineName, ref, deps) {
+function fillFromAccounts(db, sellerId, productId, qty, lineName, ref, deps, order = null) {
   const nextAccount = () => db.prepare(`SELECT * FROM salla_accounts WHERE seller_id = ? AND salla_product_id = ?
       AND (capacity = 0 OR used < capacity) ORDER BY position, created_at LIMIT 1`).get(sellerId, String(productId));
   let left = qty;
   let name = lineName;
+  let blocked = false;
   const mine = [];
   while (left > 0) {
     const acc = nextAccount();
@@ -460,13 +505,17 @@ function fillFromAccounts(db, sellerId, productId, qty, lineName, ref, deps) {
       count: n,
     });
     const made = r.created || [];
-    if (!made.length) break; // plan or trial limit: stop, the rest is reported
+    if (!made.length) { if (r.blocked) blocked = true; break; } // plan or trial limit: stop, the rest is reported
     db.prepare('UPDATE salla_accounts SET used = used + ? WHERE id = ?').run(made.length, acc.id);
+    if (order) {
+      const link = db.prepare('INSERT OR IGNORE INTO salla_order_slots (merchant_id, order_id, slot_id, account_id) VALUES (?, ?, ?, ?)');
+      for (const sl of made) if (sl.id) link.run(order.merchant, order.orderId, sl.id, acc.id);
+    }
     mine.push(...made.map(sl => ({ name: acc.label || lineName, url: `${deps.baseUrl}/code.html?t=${sl.token}` })));
     left -= made.length;
     if (made.length < n) break;
   }
-  return { mine, left, name };
+  return { mine, left, name, blocked };
 }
 
 /** Email the customer, put each link on its order item, and write the merchant-visible order note. */
@@ -498,7 +547,7 @@ export async function fulfilPendingSalla(db, sellerId, productId, deps) {
   for (const p of rows) {
     const store = db.prepare("SELECT * FROM salla_stores WHERE merchant_id = ? AND seller_id = ? AND status = 'installed'").get(p.merchant_id, sellerId);
     if (!store) { still += p.missing; continue; }
-    const { mine, left } = fillFromAccounts(db, sellerId, p.product_id, p.missing, p.name, p.ref || p.order_id, deps);
+    const { mine, left } = fillFromAccounts(db, sellerId, p.product_id, p.missing, p.name, p.ref || p.order_id, deps, { merchant: p.merchant_id, orderId: p.order_id });
     if (left > 0) db.prepare('UPDATE salla_pending SET missing = ? WHERE id = ?').run(left, p.id);
     else db.prepare('DELETE FROM salla_pending WHERE id = ?').run(p.id);
     still += left;

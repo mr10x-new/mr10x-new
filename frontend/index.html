@@ -1039,6 +1039,8 @@ body {
 body.embed .embed-only { display: grid !important; }
 body.embed .embed-hide { display: none !important; }
 .embed-only-block { display: none !important; }
+.embed-only-inline { display: none !important; }
+body.embed .embed-only-inline { display: inline !important; }
 body.embed .embed-only-block { display: block !important; }
 body.embed .mb-links .mb-gen { display: none !important; }
 
@@ -1413,7 +1415,7 @@ body.embed .mb-links .mb-gen { display: none !important; }
         <div class="modal-hint" id="salla-store-state">جاري التحميل…</div>
       </div>
       <div class="own-step" id="salla-map" style="display:none">
-        <div class="own-step-h"><span class="own-n">٢</span> اربط منتجاتك بالإيميلات</div>
+        <div class="own-step-h"><span class="own-n"><span class="embed-hide">٢</span><span class="embed-only-inline">١</span></span> اربط منتجاتك بالإيميلات</div>
         <div class="modal-hint" id="salla-nomb" style="display:none">ما عندك إيميل مربوط للحين. اقفل النافذة واضغط «إضافة صندوق» أول، وبعدها ارجع هنا.</div>
         <div class="modal-field" style="margin-top:8px"><label>المنتج في متجرك</label><select id="salla-pick"></select></div>
         <div class="modal-field" id="salla-pid-wrap" style="display:none"><label>رقم المنتج في سلة</label><input type="text" id="salla-pid" dir="ltr" inputmode="numeric" placeholder="مثلاً: 728473534"></div>
