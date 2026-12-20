@@ -1511,14 +1511,20 @@ app.post('/api/salla/webhook', async (req, res) => {
   if (!sallaReady() || !verifySallaSignature(req.body, req.headers['x-salla-signature'])) return res.status(401).json({ error: 'unauthorized' });
   let payload;
   try { payload = JSON.parse(req.body.toString('utf8')); } catch { return res.status(400).json({ error: 'bad_json' }); }
+  // The order is claimed and its links made before the first call to Salla, so answering after 8 s while
+  // the notes and e-mails finish in the background is safe: a retry from Salla is seen as a duplicate.
+  const work = handleSallaEvent(db, payload, sallaDeps());
+  const slow = new Promise(r => setTimeout(() => r({ action: 'accepted' }), SALLA_WEBHOOK_WAIT_MS).unref());
   try {
-    const r = await handleSallaEvent(db, payload, sallaDeps());
+    const r = await Promise.race([work, slow]);
     res.json({ ok: true, action: r.action });
   } catch (e) {
     console.error('[salla]', e.message);
     res.status(500).json({ error: 'failed' });
   }
+  work.catch(e => console.error('[salla] background', e.message));
 });
+const SALLA_WEBHOOK_WAIT_MS = 8000;
 
 // الدخول من داخل سلة: نتحقق من رمز سلة القصير عند سلة نفسها (سيرفر لسيرفر)، وبعدها نفتح جلسة لحساب المتجر.
 // الرمز من المتصفح ما نثق فيه لحاله، ولا ناخذ رقم المتجر من الطلب.

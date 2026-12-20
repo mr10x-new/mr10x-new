@@ -21,3 +21,11 @@ test('a failing mailbox is skipped until its next try, and reset by a success', 
   imapRecordSuccess(id);
   assert.equal(imapShouldPoll(id, t0 + 8_000), true);
 });
+
+test('a failing key waits, while a new key (mailbox linked again) is polled at once', async () => {
+  const { imapShouldPoll, imapRecordFailure } = await import('../src/imap.js');
+  const t0 = 1_000_000;
+  for (let i = 0; i < 5; i++) imapRecordFailure('relink-test:old', t0);
+  assert.equal(imapShouldPoll('relink-test:old', t0 + 1000), false);
+  assert.equal(imapShouldPoll('relink-test:new', t0 + 1000), true);
+});
