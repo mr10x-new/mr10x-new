@@ -417,13 +417,26 @@ export async function handleSallaEvent(db, payload, deps) {
   // Tell the merchant (order history is not shown to the customer) when accounts ran out.
   const shortNote = short.length ? '\n⚠️ تنبيه للمتجر: ' + short.map(x => `${x.name}: ${x.missing} بدون رابط`).join('، ') +
     ' — الحسابات المربوطة بالمنتج امتلأت. أضف حساب جديد للمنتج في Mr10x ويوصل الزبون رابطه تلقائياً.' : '';
+  // Warn early: a product whose accounts all have a limit and have 5 places or fewer left.
+  const lowNote = lines.filter(l => !short.some(x => String(x.productId) === String(l.productId)))
+    .map(l => ({ l, left: placesLeft(db, store.seller_id, l.productId),
+      label: db.prepare('SELECT label FROM salla_accounts WHERE seller_id = ? AND salla_product_id = ? ORDER BY position LIMIT 1').get(store.seller_id, String(l.productId))?.label }))
+    .filter(x => x.left !== null && x.left > 0 && x.left <= 5)
+    .map(x => `\n⚠️ تنبيه للمتجر: باقي ${x.left} ${x.left === 1 ? 'مكان' : 'أماكن'} بس في حسابات ${x.l.name || x.label || 'المنتج'}. أضف حساب ثاني في Mr10x قبل ما تمتلئ.`).join('');
   if (!links.length) {
     if (short.length) { await noteOnOrder(db, store, orderId, shortNote.trim(), f); return { ok: true, action: 'accounts_full' }; }
     return { ok: true, action: 'no_mapped_items' };
   }
 
-  await deliverLinks(db, store, { orderId, ref, links, perItem, email, firstName: data.customer?.first_name, extraNote: shortNote }, deps);
+  await deliverLinks(db, store, { orderId, ref, links, perItem, email, firstName: data.customer?.first_name, extraNote: shortNote + lowNote }, deps);
   return { ok: true, action: 'delivered', links: links.length };
+}
+
+/** Places left across a product's accounts, or null when one account has no limit (never runs out). */
+function placesLeft(db, sellerId, productId) {
+  const accs = db.prepare('SELECT capacity, used FROM salla_accounts WHERE seller_id = ? AND salla_product_id = ?').all(sellerId, String(productId));
+  if (!accs.length || accs.some(a => !a.capacity)) return null;
+  return accs.reduce((n, a) => n + Math.max(0, a.capacity - a.used), 0);
 }
 
 const hasAccounts = (db, sellerId, productId) =>

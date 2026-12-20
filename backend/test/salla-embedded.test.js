@@ -298,6 +298,22 @@ test('adding an account serves the customers left waiting, oldest order first, o
   assert.equal(db.prepare("SELECT missing FROM salla_pending WHERE order_id = '5302'").get().missing, 1);
 });
 
+test('the merchant is warned in the order history when 5 places or fewer are left', async () => {
+  await hook({ event: 'app.store.authorize', merchant: 880097, data: { access_token: 'tok-880097', refresh_token: 'ref', expires: 9999999999 } });
+  tokens.set('em_tok_store_low', { merchant_id: 880097, user_id: 9, exp: future() });
+  const t = (await login('em_tok_store_low')).json.token;
+  const mb = (await api('POST', '/api/mailboxes', { token: t, body: { email: 'low880097@gmail.com', provider: 'gmail' } })).json.id;
+  await api('POST', '/api/salla/products', { token: t, body: { salla_product_id: '7770097', mailbox_id: mb, label: 'OSN', account_email: 'o@x.com', account_password: 'pw', capacity: 7 } });
+  const order = (id, qty) => hook({ event: 'order.created', merchant: 880097, data: { id, reference_id: id, status: { slug: 'completed' },
+    customer: { email: 'c@example.com' }, items: [{ id: id * 10, product: { id: 7770097 }, quantity: qty }] } });
+  calls.length = 0;
+  await order(5400, 1);                                                   // 6 left: no warning
+  assert.doesNotMatch(JSON.parse(calls.find(c => c.url.endsWith('/orders/5400/histories')).body).note, /باقي/);
+  calls.length = 0;
+  await order(5401, 2);                                                   // 4 left: warned
+  assert.match(JSON.parse(calls.find(c => c.url.endsWith('/orders/5401/histories')).body).note, /باقي 4 أماكن بس في حسابات OSN/);
+});
+
 test('mappings saved before accounts existed carry over as an unlimited account', async () => {
   const { initSallaSchema } = await import('../src/salla.js');
   db.prepare(`INSERT INTO salla_products (id, seller_id, salla_product_id, mailbox_id, label, account_email, account_password)
