@@ -460,14 +460,14 @@ function fillFromAccounts(db, sellerId, productId, qty, lineName, ref, deps) {
 async function deliverLinks(db, store, { orderId, ref, links, perItem, email, firstName, extraNote = '' }, deps) {
   const f = deps.fetchImpl || fetch;
   const text = `روابط كود التحقق لطلبك #${ref}:\n` + links.map(l => `• ${l.name}: ${l.url}`).join('\n') +
-    '\nافتح الرابط وقت تسجيل الدخول واضغط «جيب الكود».';
+    '\nافتح الرابط وقت تسجيل الدخول واضغط «استلام الكود».';
   if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     await deps.sendEmail({
       to: email, subject: `روابط كود التحقق لطلبك #${ref}`,
       html: `<div dir="rtl" style="font-family:Tahoma,Arial;font-size:15px;line-height:1.8">
         <p>هلا ${escapeHtml(firstName || '')} 👋</p><p>هذي روابط كود التحقق لطلبك <b>#${escapeHtml(ref)}</b>:</p>
         <ul>${links.map(l => `<li>${escapeHtml(l.name)}: <a href="${escapeHtml(l.url)}">${escapeHtml(l.url)}</a></li>`).join('')}</ul>
-        <p>افتح الرابط وقت تسجيل الدخول واضغط «جيب الكود».</p></div>`,
+        <p>افتح الرابط وقت تسجيل الدخول واضغط «استلام الكود».</p></div>`,
     }).catch(() => {});
   }
   for (const it of perItem) await attachToOrderItem(db, store, it.itemId, it.urls.join(' \n '), f);
