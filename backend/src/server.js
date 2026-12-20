@@ -1315,7 +1315,12 @@ app.post('/api/ownmail/inbound', (req, res) => {
 
 app.delete('/api/mailboxes/:id', authMiddleware, (req, res) => {
   const del = db.prepare('DELETE FROM mailboxes WHERE id = ? AND seller_id = ?').run(req.params.id, req.seller.id);
-  if (del.changes) db.prepare('DELETE FROM ownmail_messages WHERE mailbox_id = ?').run(req.params.id);
+  if (del.changes) {
+    db.prepare('DELETE FROM ownmail_messages WHERE mailbox_id = ?').run(req.params.id);
+    // A Salla account that read this mailbox cannot deliver any more: drop it so orders roll over to the next account.
+    db.prepare('DELETE FROM salla_accounts WHERE mailbox_id = ? AND seller_id = ?').run(req.params.id, req.seller.id);
+    db.prepare('DELETE FROM salla_products WHERE mailbox_id = ? AND seller_id = ?').run(req.params.id, req.seller.id);
+  }
   res.json({ ok: true });
 });
 
@@ -1493,7 +1498,10 @@ function sallaDeps() {
       const seller = db.prepare('SELECT * FROM sellers WHERE id = ?').get(sellerId);
       if (!seller || seller.status !== 'active') return { created: [] };
       const r2 = createSlotsFor(seller, opts);
-      return r2.created ? r2 : { created: [], blocked: r2.body?.error || 'blocked' };
+      if (r2.created) return r2;
+      const err = r2.body?.error || '';
+      // Only a plan or trial limit is "renew to continue"; a missing mailbox is an account problem.
+      return { created: [], blocked: ['trial_limit', 'trial_expired', 'plan_limit'].includes(err) ? err : '', missingMailbox: err === 'Mailbox not found' };
     },
   };
 }

@@ -367,6 +367,24 @@ test('plan ended: the merchant is told to renew, and waiting customers get their
   assert.equal(db.prepare("SELECT COUNT(*) n FROM salla_pending WHERE order_id = '5600'").get().n, 0);
 });
 
+test('a removed mailbox takes its account with it; orders go to the next account; big quantities are served', async () => {
+  await hook({ event: 'app.store.authorize', merchant: 880101, data: { access_token: 'tok-880101', refresh_token: 'ref', expires: 9999999999 } });
+  tokens.set('em_tok_store_rm', { merchant_id: 880101, user_id: 9, exp: future() });
+  const t = (await login('em_tok_store_rm')).json.token;
+  const mbA = (await api('POST', '/api/mailboxes', { token: t, body: { email: 'a880101@gmail.com', provider: 'gmail' } })).json.id;
+  const mbB = (await api('POST', '/api/mailboxes', { token: t, body: { email: 'b880101@gmail.com', provider: 'gmail' } })).json.id;
+  const add = (mb, email) => api('POST', '/api/salla/products', { token: t, body: { salla_product_id: '7770101', mailbox_id: mb, label: 'Canva', account_email: email, account_password: 'pw', capacity: 0 } });
+  await add(mbA, 'a@x.com'); await add(mbB, 'b@x.com');
+  assert.equal((await api('DELETE', `/api/mailboxes/${mbA}`, { token: t })).status, 200);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM salla_accounts WHERE salla_product_id = '7770101'").get().n, 1);
+  const r = await hook({ event: 'order.created', merchant: 880101, data: { id: 5700, reference_id: 5700, status: { slug: 'completed' },
+    customer: { email: 'c@example.com' }, items: [{ id: 57000, product: { id: 7770101 }, quantity: 25 }] } });
+  assert.equal(r.json.action, 'delivered');
+  const emails = db.prepare("SELECT account_email FROM slots WHERE label = 'Canva — طلب 5700'").all().map(x => x.account_email);
+  assert.equal(emails.length, 25);
+  assert.ok(emails.every(e => e === 'b@x.com'));
+});
+
 test('mappings saved before accounts existed carry over as an unlimited account', async () => {
   const { initSallaSchema } = await import('../src/salla.js');
   db.prepare(`INSERT INTO salla_products (id, seller_id, salla_product_id, mailbox_id, label, account_email, account_password)

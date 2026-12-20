@@ -28,8 +28,8 @@ test('signature: HMAC-SHA256 hex of the raw body, constant-time, wrong/missing r
 });
 
 test('order lines tolerate product.id / product_id and clamp quantity', () => {
-  assert.deepEqual(orderLines({ items: [{ id: 901, product: { id: 5 }, quantity: 2, name: 'A' }, { id: 'x1', product_id: '7', quantity: 99 }, { name: 'no id' }] }),
-    [{ productId: '5', qty: 2, name: 'A', itemId: '901' }, { productId: '7', qty: 10, name: '', itemId: null }]);
+  assert.deepEqual(orderLines({ items: [{ id: 901, product: { id: 5 }, quantity: 2, name: 'A' }, { id: 'x1', product_id: '7', quantity: 999 }, { name: 'no id' }] }),
+    [{ productId: '5', qty: 2, name: 'A', itemId: '901' }, { productId: '7', qty: 100, name: '', itemId: null }]);
 });
 
 async function linkedSeller(merchant) {
