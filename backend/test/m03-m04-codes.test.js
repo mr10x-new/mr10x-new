@@ -36,11 +36,12 @@ test('M-03: webhook logs contain neither the code nor the mailbox address', asyn
   assert.ok(!joined.includes(mbEmail), 'mailbox address leaked: ' + joined);
 });
 
-test('M-04: same code again does not reset attempts; a new code does', async () => {
+test('M-04: one view per code; same code again does not reset it; a new code does', async () => {
   const { mb, slot } = await setup();
   await inbound(mb, '111222');
-  assert.equal((await api('GET', `/api/code/${slot.token}`)).json.status, 'ready');
-  assert.equal((await api('GET', `/api/code/${slot.token}`)).json.status, 'ready');
+  const first = (await api('GET', `/api/code/${slot.token}`)).json;
+  assert.equal(first.status, 'ready');
+  assert.equal(first.attempts_left, 0);           // one code per link
   assert.equal((await api('GET', `/api/code/${slot.token}`)).json.status, 'exhausted');
 
   // the same code arrives again (marketing mail / replay) — still exhausted

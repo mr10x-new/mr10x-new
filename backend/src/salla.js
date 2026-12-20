@@ -83,6 +83,21 @@ export function initSallaSchema(db) {
       created_at       INTEGER DEFAULT (unixepoch())
     );
     CREATE INDEX IF NOT EXISTS salla_accounts_product ON salla_accounts (seller_id, salla_product_id, position);
+    CREATE TABLE IF NOT EXISTS salla_pending (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      merchant_id  TEXT NOT NULL,
+      seller_id    TEXT NOT NULL,
+      order_id     TEXT NOT NULL,
+      ref          TEXT,
+      product_id   TEXT NOT NULL,
+      item_id      TEXT,
+      name         TEXT,
+      missing      INTEGER NOT NULL,
+      email        TEXT,
+      first_name   TEXT,
+      created_at   INTEGER DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS salla_pending_product ON salla_pending (seller_id, product_id, id);
     CREATE TABLE IF NOT EXISTS salla_orders (
       merchant_id  TEXT NOT NULL,
       order_id     TEXT NOT NULL,
@@ -282,7 +297,8 @@ const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<':
 // Salla bills the merchant (one monthly plan); we only mirror the paid period onto the store's
 // account as subscription_expires_at, the same field the direct-sale site uses.
 const SUBSCRIPTION_EVENTS = new Set(['app.subscription.started', 'app.subscription.renewed',
-  'app.subscription.expired', 'app.subscription.canceled']);
+  'app.subscription.expired', 'app.subscription.canceled', 'app.trial.started', 'app.trial.expired', 'app.trial.canceled']);
+const TRIAL_DAYS = 7;
 const DAY = 86400;
 
 /** End of the given Salla date (YYYY-MM-DD, Riyadh time) as unix seconds, or null. */
@@ -295,7 +311,15 @@ export function sallaEndDate(value) {
 
 function applySallaSubscription(db, merchant, event, data, now) {
   if (data.app_type && data.app_type !== 'app') return { ok: true, action: 'ignored' }; // add-ons: none sold
-  const end = sallaEndDate(data.end_date);
+  const end = sallaEndDate(data.end_date ?? data.trial_end_date);
+  // Salla's own free trial: the store gets the full service for the trial days, with no 50-link cap.
+  if (event === 'app.trial.started') {
+    const until = end && end > now ? Math.min(end, now + 31 * DAY) : now + TRIAL_DAYS * DAY;
+    const { sellerId } = ensureSallaSeller(db, merchant);
+    db.prepare(`UPDATE sellers SET subscription_expires_at = MAX(COALESCE(subscription_expires_at, 0), ?), plan_type = 'plan2'
+                WHERE id = ?`).run(until, sellerId);
+    return { ok: true, action: 'trial_started' };
+  }
   if (event === 'app.subscription.started' || event === 'app.subscription.renewed') {
     if (Number(data.total ?? data.price ?? 0) <= 0) return { ok: true, action: 'free_plan' };
     const months = Math.min(Math.max(parseInt(data.plan_period, 10) || 1, 1), 12);
@@ -309,12 +333,13 @@ function applySallaSubscription(db, merchant, event, data, now) {
   if (!store?.seller_id) return { ok: true, action: 'store_not_linked' };
   // Cancelled: the paid month still runs to its end date. Expired: it ends now.
   // A stale event never shortens a period that a later renewal already extended past its end date.
-  const cut = event === 'app.subscription.expired' ? Math.min(now, end ?? now) : end;
+  const ends = event === 'app.subscription.expired' || event === 'app.trial.expired' || event === 'app.trial.canceled';
+  const cut = ends ? Math.min(now, end ?? now) : end;
   if (!cut) return { ok: true, action: 'ignored' };
   db.prepare(`UPDATE sellers SET subscription_expires_at = ?
               WHERE id = ? AND subscription_expires_at IS NOT NULL AND subscription_expires_at > ?
                 AND subscription_expires_at <= ?`).run(cut, store.seller_id, cut, (end ?? now) + DAY);
-  return { ok: true, action: event === 'app.subscription.expired' ? 'subscription_expired' : 'subscription_canceled' };
+  return { ok: true, action: event.replace(/^app\./, '').replace('.', '_') };
 }
 
 /**
@@ -371,60 +396,108 @@ export async function handleSallaEvent(db, payload, deps) {
   const links = [];
   const perItem = [];
   const short = [];
-  const nextAccount = (productId) => db.prepare(`SELECT * FROM salla_accounts WHERE seller_id = ? AND salla_product_id = ?
-      AND (capacity = 0 OR used < capacity) ORDER BY position, created_at LIMIT 1`).get(store.seller_id, productId);
-  const hasAny = (productId) => db.prepare('SELECT 1 FROM salla_accounts WHERE seller_id = ? AND salla_product_id = ?').get(store.seller_id, productId);
   for (const line of lines) {
-    if (!hasAny(line.productId)) continue;
-    let left = line.qty;
-    const mine = [];
-    let name = line.name;
-    // Fill the current account, then roll over to the next one for the rest of the quantity.
-    while (left > 0) {
-      const acc = nextAccount(line.productId);
-      if (!acc) break;
-      name = acc.label || line.name;
-      const n = acc.capacity ? Math.min(left, acc.capacity - acc.used) : left;
-      const r = deps.createSlots(store.seller_id, {
-        mailbox_id: acc.mailbox_id, label: `${acc.label || line.name || 'سلة'} — طلب ${ref}`.slice(0, 100),
-        account_email: acc.account_email, account_password: acc.account_password ? decryptPassword(acc.account_password) : '',
-        count: n,
-      });
-      const made = r.created || [];
-      if (!made.length) break; // plan or trial limit: stop, the rest is reported below
-      db.prepare('UPDATE salla_accounts SET used = used + ? WHERE id = ?').run(made.length, acc.id);
-      mine.push(...made.map(sl => ({ name: acc.label || line.name, url: `${deps.baseUrl}/code.html?t=${sl.token}` })));
-      left -= made.length;
-      if (made.length < n) break;
-    }
-    if (left > 0) short.push({ name: name || `#${line.productId}`, missing: left });
+    if (!hasAccounts(db, store.seller_id, line.productId)) continue;
+    const { mine, left, name } = fillFromAccounts(db, store.seller_id, line.productId, line.qty, line.name, ref, deps);
+    if (left > 0) short.push({ name: name || `#${line.productId}`, missing: left, productId: line.productId, itemId: line.itemId });
     links.push(...mine);
     if (line.itemId && mine.length) perItem.push({ itemId: line.itemId, urls: mine.map(l => l.url) });
+  }
+  // Remember what is still owed, so a newly added account serves these customers first.
+  const email = String(data.customer?.email || '').trim();
+  for (const x of short) {
+    db.prepare(`INSERT INTO salla_pending (merchant_id, seller_id, order_id, ref, product_id, item_id, name, missing, email, first_name)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(merchant, store.seller_id, orderId, String(ref), String(x.productId), x.itemId ? String(x.itemId) : null,
+        String(x.name || '').slice(0, 120), x.missing, email.slice(0, 254), String(data.customer?.first_name || '').slice(0, 60));
   }
   // Claim the order even when nothing matched, so a later status update does not repeat the work.
   db.prepare('INSERT OR IGNORE INTO salla_orders (merchant_id, order_id, seller_id, links) VALUES (?, ?, ?, ?)').run(merchant, orderId, store.seller_id, links.length);
   const f = deps.fetchImpl || fetch;
   // Tell the merchant (order history is not shown to the customer) when accounts ran out.
   const shortNote = short.length ? '\n⚠️ تنبيه للمتجر: ' + short.map(x => `${x.name}: ${x.missing} بدون رابط`).join('، ') +
-    ' — الحسابات المربوطة بالمنتج امتلأت. أضف حساب جديد للمنتج في Mr10x وأرسل للزبون رابطه.' : '';
+    ' — الحسابات المربوطة بالمنتج امتلأت. أضف حساب جديد للمنتج في Mr10x ويوصل الزبون رابطه تلقائياً.' : '';
   if (!links.length) {
     if (short.length) { await noteOnOrder(db, store, orderId, shortNote.trim(), f); return { ok: true, action: 'accounts_full' }; }
     return { ok: true, action: 'no_mapped_items' };
   }
 
+  await deliverLinks(db, store, { orderId, ref, links, perItem, email, firstName: data.customer?.first_name, extraNote: shortNote }, deps);
+  return { ok: true, action: 'delivered', links: links.length };
+}
+
+const hasAccounts = (db, sellerId, productId) =>
+  !!db.prepare('SELECT 1 FROM salla_accounts WHERE seller_id = ? AND salla_product_id = ?').get(sellerId, String(productId));
+
+/** Make up to `qty` links from the product's accounts in order, rolling over when one is full. */
+function fillFromAccounts(db, sellerId, productId, qty, lineName, ref, deps) {
+  const nextAccount = () => db.prepare(`SELECT * FROM salla_accounts WHERE seller_id = ? AND salla_product_id = ?
+      AND (capacity = 0 OR used < capacity) ORDER BY position, created_at LIMIT 1`).get(sellerId, String(productId));
+  let left = qty;
+  let name = lineName;
+  const mine = [];
+  while (left > 0) {
+    const acc = nextAccount();
+    if (!acc) break;
+    name = acc.label || lineName;
+    const n = acc.capacity ? Math.min(left, acc.capacity - acc.used) : left;
+    const r = deps.createSlots(sellerId, {
+      mailbox_id: acc.mailbox_id, label: `${acc.label || lineName || 'سلة'} — طلب ${ref}`.slice(0, 100),
+      account_email: acc.account_email, account_password: acc.account_password ? decryptPassword(acc.account_password) : '',
+      count: n,
+    });
+    const made = r.created || [];
+    if (!made.length) break; // plan or trial limit: stop, the rest is reported
+    db.prepare('UPDATE salla_accounts SET used = used + ? WHERE id = ?').run(made.length, acc.id);
+    mine.push(...made.map(sl => ({ name: acc.label || lineName, url: `${deps.baseUrl}/code.html?t=${sl.token}` })));
+    left -= made.length;
+    if (made.length < n) break;
+  }
+  return { mine, left, name };
+}
+
+/** Email the customer, put each link on its order item, and write the merchant-visible order note. */
+async function deliverLinks(db, store, { orderId, ref, links, perItem, email, firstName, extraNote = '' }, deps) {
+  const f = deps.fetchImpl || fetch;
   const text = `روابط كود التحقق لطلبك #${ref}:\n` + links.map(l => `• ${l.name}: ${l.url}`).join('\n') +
     '\nافتح الرابط وقت تسجيل الدخول واضغط «جيب الكود».';
-  const email = String(data.customer?.email || '').trim();
   if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     await deps.sendEmail({
       to: email, subject: `روابط كود التحقق لطلبك #${ref}`,
       html: `<div dir="rtl" style="font-family:Tahoma,Arial;font-size:15px;line-height:1.8">
-        <p>هلا ${escapeHtml(data.customer?.first_name || '')} 👋</p><p>هذي روابط كود التحقق لطلبك <b>#${escapeHtml(ref)}</b>:</p>
+        <p>هلا ${escapeHtml(firstName || '')} 👋</p><p>هذي روابط كود التحقق لطلبك <b>#${escapeHtml(ref)}</b>:</p>
         <ul>${links.map(l => `<li>${escapeHtml(l.name)}: <a href="${escapeHtml(l.url)}">${escapeHtml(l.url)}</a></li>`).join('')}</ul>
         <p>افتح الرابط وقت تسجيل الدخول واضغط «جيب الكود».</p></div>`,
     }).catch(() => {});
   }
   for (const it of perItem) await attachToOrderItem(db, store, it.itemId, it.urls.join(' \n '), f);
-  await noteOnOrder(db, store, orderId, text + shortNote, f);
-  return { ok: true, action: 'delivered', links: links.length };
+  await noteOnOrder(db, store, orderId, text + extraNote, f);
+}
+
+/**
+ * After the merchant adds an account to a product, serve the customers who were left without a link
+ * because the product's accounts were full — oldest order first, as far as the new capacity goes.
+ * @returns {Promise<{served: number, still: number}>}
+ */
+export async function fulfilPendingSalla(db, sellerId, productId, deps) {
+  const rows = db.prepare('SELECT * FROM salla_pending WHERE seller_id = ? AND product_id = ? ORDER BY id').all(sellerId, String(productId));
+  let served = 0, still = 0;
+  for (const p of rows) {
+    const store = db.prepare("SELECT * FROM salla_stores WHERE merchant_id = ? AND seller_id = ? AND status = 'installed'").get(p.merchant_id, sellerId);
+    if (!store) { still += p.missing; continue; }
+    const { mine, left } = fillFromAccounts(db, sellerId, p.product_id, p.missing, p.name, p.ref || p.order_id, deps);
+    if (left > 0) db.prepare('UPDATE salla_pending SET missing = ? WHERE id = ?').run(left, p.id);
+    else db.prepare('DELETE FROM salla_pending WHERE id = ?').run(p.id);
+    still += left;
+    if (!mine.length) break; // accounts are full again: later orders keep waiting
+    served += mine.length;
+    db.prepare('UPDATE salla_orders SET links = links + ? WHERE merchant_id = ? AND order_id = ?').run(mine.length, p.merchant_id, p.order_id);
+    await deliverLinks(db, store, {
+      orderId: p.order_id, ref: p.ref || p.order_id, links: mine,
+      perItem: p.item_id ? [{ itemId: p.item_id, urls: mine.map(l => l.url) }] : [],
+      email: p.email, firstName: p.first_name,
+      extraNote: left > 0 ? `\n⚠️ تنبيه للمتجر: باقي ${left} بدون رابط — الحسابات امتلأت مرة ثانية.` : '',
+    }, deps);
+  }
+  return { served, still };
 }

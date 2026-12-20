@@ -262,6 +262,42 @@ test('when every account of a product is full: no link, the merchant is told in 
   assert.match(JSON.parse(calls.find(c => c.url.endsWith('/orders/5201/histories')).body).note, /امتلأت/);
 });
 
+test('adding an account serves the customers left waiting, oldest order first, on their order item', async () => {
+  await hook({ event: 'app.store.authorize', merchant: 880095, data: { access_token: 'tok-880095', refresh_token: 'ref', expires: 9999999999 } });
+  tokens.set('em_tok_store_w', { merchant_id: 880095, user_id: 9, exp: future() });
+  const t = (await login('em_tok_store_w')).json.token;
+  const mb = (await api('POST', '/api/mailboxes', { token: t, body: { email: 'wait880095@gmail.com', provider: 'gmail' } })).json.id;
+  const add = (email, cap) => api('POST', '/api/salla/products', { token: t, body: { salla_product_id: '7770095', mailbox_id: mb, label: 'Shahid', account_email: email, account_password: 'pw', capacity: cap } });
+  await add('s1@x.com', 1);
+  const order = (id, qty) => hook({ event: 'order.created', merchant: 880095, data: { id, reference_id: id, status: { slug: 'completed' },
+    customer: { email: `c${id}@example.com`, first_name: 'Sara' }, items: [{ id: id * 10, product: { id: 7770095 }, quantity: qty }] } });
+  await order(5300, 1);                                            // takes the only place
+  assert.equal((await order(5301, 1)).json.action, 'accounts_full');
+  assert.equal((await order(5302, 2)).json.action, 'accounts_full');
+  assert.equal(db.prepare("SELECT SUM(missing) n FROM salla_pending WHERE order_id IN ('5301','5302')").get().n, 3);
+
+  calls.length = 0;
+  const r = await add('s2@x.com', 2);                               // room for 2 of the 3 waiting
+  assert.equal(r.json.pending_served, 2);
+  assert.equal(r.json.pending_left, 1);
+  const slots = db.prepare("SELECT label, account_email FROM slots WHERE label LIKE 'Shahid — طلب 530%' ORDER BY rowid").all();
+  assert.deepEqual(slots.map(s => [s.label, s.account_email]), [['Shahid — طلب 5300', 's1@x.com'], ['Shahid — طلب 5301', 's2@x.com'], ['Shahid — طلب 5302', 's2@x.com']]);
+  assert.ok(calls.some(c => c.url.endsWith('/orders/items/53010/digital')));
+  assert.ok(calls.some(c => c.url.endsWith('/orders/items/53020/digital')));
+  assert.match(JSON.parse(calls.find(c => c.url.endsWith('/orders/5302/histories')).body).note, /باقي 1 بدون رابط/);
+  assert.equal(db.prepare("SELECT missing FROM salla_pending WHERE order_id = '5302'").get().missing, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM salla_pending WHERE order_id = '5301'").get().n, 0);
+
+  // Another store's merchant cannot drain this store's queue by adding an account with the same product number.
+  tokens.set('em_tok_store_other', { merchant_id: 880096, user_id: 9, exp: future() });
+  await hook({ event: 'app.store.authorize', merchant: 880096, data: { access_token: 'tok-880096', refresh_token: 'ref', expires: 9999999999 } });
+  const t2 = (await login('em_tok_store_other')).json.token;
+  const mb2 = (await api('POST', '/api/mailboxes', { token: t2, body: { email: 'other880096@gmail.com', provider: 'gmail' } })).json.id;
+  const r2 = await api('POST', '/api/salla/products', { token: t2, body: { salla_product_id: '7770095', mailbox_id: mb2, label: 'X', account_email: 'o@x.com', account_password: 'pw', capacity: 5 } });
+  assert.equal(r2.json.pending_served, 0);
+  assert.equal(db.prepare("SELECT missing FROM salla_pending WHERE order_id = '5302'").get().missing, 1);
+});
+
 test('mappings saved before accounts existed carry over as an unlimited account', async () => {
   const { initSallaSchema } = await import('../src/salla.js');
   db.prepare(`INSERT INTO salla_products (id, seller_id, salla_product_id, mailbox_id, label, account_email, account_password)

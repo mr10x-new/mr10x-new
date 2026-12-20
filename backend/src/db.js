@@ -117,6 +117,7 @@ migrate(`ALTER TABLE slots ADD COLUMN account_password TEXT DEFAULT ''`);
 migrate(`ALTER TABLE sellers ADD COLUMN phone TEXT DEFAULT ''`);
 migrate(`ALTER TABLE sellers ADD COLUMN status TEXT DEFAULT 'pending'`);
 migrate(`ALTER TABLE slots ADD COLUMN code_attempts INTEGER DEFAULT 0`);
+migrate(`ALTER TABLE sellers ADD COLUMN support_phone TEXT DEFAULT ''`);
 // Lists (e.g. "Netflix") group a seller's links; used_at marks a link whose customer already received a code
 db.exec(`CREATE TABLE IF NOT EXISTS lists (
   id         TEXT PRIMARY KEY,

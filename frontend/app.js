@@ -305,6 +305,8 @@ async function loadProfile() {
     dotEl.className = 'sub-dot expired';
   }
 
+  const supEl = document.getElementById('support-phone');
+  if (supEl && document.activeElement !== supEl) supEl.value = me.support_phone || '';
   const planNames = { plan1: 'أساسية', plan2: 'احترافية', plan3: 'متقدمة' };
   planEl.textContent = planNames[me.plan] || me.plan || '';
   sellerPlan = me.plan || '';
@@ -804,7 +806,7 @@ async function sallaAddProduct() {
   if (!r.ok) { err.textContent = d.message || 'تعذّر الربط. تأكد من البيانات.'; err.style.display = 'block'; return; }
   document.getElementById('salla-pid').value = ''; document.getElementById('salla-pass').value = '';
   document.getElementById('salla-pick').value = ''; document.getElementById('salla-label').value = ''; document.getElementById('salla-cap').value = '';
-  toast('تم ربط المنتج ✓'); loadSalla();
+  toast(d.pending_served ? `تم ربط المنتج ✓ — وصلت روابط ${d.pending_served} زبون كانوا ينتظرون` : 'تم ربط المنتج ✓'); loadSalla();
 }
 // يضيف حساب جديد لنفس المنتج: يعبّي المنتج ويوديه للنموذج
 function sallaAddAccountFor(pid, label) {
@@ -1460,4 +1462,14 @@ async function generateLinks(btn, mailboxId) {
     await loadSlots();
     toast(`تم توليد ${made} رابط ✓`);
   }
+}
+
+// رقم دعم المتجر: يظهر للزبون في صفحة الكود
+async function saveSupportPhone() {
+  const el = document.getElementById('support-phone');
+  const r = await apiFetch('/api/me/support-phone', { method: 'PUT', body: JSON.stringify({ support_phone: el.value }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(d.message || 'الرقم غير صحيح'); return; }
+  el.value = d.support_phone || '';
+  toast(d.support_phone ? 'تم حفظ رقم الدعم ✓' : 'تم حذف رقم الدعم');
 }
